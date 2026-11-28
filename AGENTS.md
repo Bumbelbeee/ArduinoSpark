@@ -77,6 +77,9 @@ Es arbeiten bis zu drei Agenten parallel, jeder in seinem eigenen Arbeitsordner
 - Bestehende Funktionen der Seite (Verbinden, Start/Stopp, Upload, Live-Logs) erhalten.
 - Nur Endpunkte aus `docs/api.md` benutzen. Fehler (`{"error": …}`) sichtbar anzeigen.
 - Der STOP-Knopf ist immer sichtbar und groß.
+- Dateien immer als UTF-8 lesen und schreiben (unter Windows/PowerShell ausdrücklich
+  `-Encoding utf8` bzw. `encoding="utf-8"` angeben). Danach prüfen, dass Umlaute und Symbole
+  nicht als `Ã¤`, `â–` o. ä. in der Datei stehen.
 
 ## Fertig melden
 
