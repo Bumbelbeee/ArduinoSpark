@@ -1,9 +1,15 @@
-﻿from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 from pathlib import Path
-import json, subprocess, threading, time
-import serial
-from serial.tools import list_ports
+from queue import Queue, Empty
+import argparse, json, subprocess, threading, time, re
+try:
+    import serial
+    from serial.tools import list_ports
+except ImportError:
+    serial = None
+    list_ports = None
+from fake_sparki import FakeSparki
 
 ROOT = Path(__file__).resolve().parent.parent
 SPARKI = Path(r"C:\Program Files (x86)\SparkiDuino")
@@ -11,151 +17,161 @@ AVR = SPARKI / "hardware" / "tools" / "avr"
 HEX = ROOT / "build" / "Sparki_Linienfolger.ino.hex"
 BAUD = 9600
 lock = threading.RLock()
+lines, seq, running = [], 0, False
+fake_mode = False
 port_obj = None
-reader = None
-running = True
-lines = []
-seq = 0
-
+commands = Queue()
+urgent = Queue()
 
 def add_log(text):
     global seq
     with lock:
-        seq += 1
-        lines.append({"id": seq, "text": text})
-        del lines[:-500]
+        seq += 1; lines.append({"id": seq, "text": text}); del lines[:-500]
 
+class SerialWorker:
+    def __init__(self):
+        self.thread = threading.Thread(target=self.run, daemon=True); self.thread.start()
+    def run(self):
+        global port_obj
+        while True:
+            try: item = urgent.get_nowait()
+            except Empty:
+                try: item = commands.get(timeout=.1)
+                except Empty: continue
+            command, event, result = item
+            with lock: p = port_obj
+            if not p or not getattr(p, "is_open", True):
+                result.append(RuntimeError("Bitte zuerst mit dem Sparki verbinden.")); event.set(); continue
+            try:
+                p.write((command + "\n").encode("ascii"))
+                deadline = time.monotonic() + (15 if command.startswith("SCAN ") else 5)
+                answer = None
+                while time.monotonic() < deadline:
+                    if command != "S":
+                        try: stop_item = urgent.get_nowait()
+                        except Empty: stop_item = None
+                        if stop_item:
+                            stop_command, stop_event, stop_result = stop_item
+                            p.write(b"S\n")
+                            stop_result.append("STATUS:GESTOPPT"); stop_event.set()
+                    raw = p.readline()
+                    if not raw: continue
+                    text = raw.decode("utf-8", errors="replace").strip()
+                    if text.startswith("STATUS:") or text.startswith("L:"):
+                        if command in ("G", "S") and text.startswith("STATUS:"):
+                            answer = text; break
+                        add_log(text); continue
+                    if text.startswith("OK ") or text.startswith("ERR "):
+                        answer = text; break
+                    add_log(text)
+                if answer is None: raise TimeoutError("Timeout bei " + command)
+                result.append(answer)
+            except Exception as exc: result.append(exc)
+            event.set()
+    def send(self, command, stop=False):
+        event, result = threading.Event(), []
+        (urgent if stop else commands).put((command, event, result))
+        if not event.wait(20): raise TimeoutError("Timeout bei " + command)
+        if result and isinstance(result[0], Exception): raise result[0]
+        answer = result[0] if result else ""
+        if answer.startswith("ERR "): raise RobotError(answer[4:])
+        return answer
 
-def read_serial():
-    global port_obj
-    while True:
-        with lock:
-            p = port_obj
-        if p is None or not p.is_open:
-            return
-        try:
-            raw = p.readline()
-            if raw:
-                add_log(raw.decode("utf-8", errors="replace").strip())
-        except Exception as exc:
-            add_log("Seriellesehler: " + str(exc))
-            return
+class RobotError(Exception): pass
+worker = SerialWorker()
 
-
-def connect_port(name):
-    global port_obj, reader
+def connect_port(name=None):
+    global port_obj, fake_mode
     with lock:
-        if port_obj and port_obj.is_open:
-            port_obj.close()
-        port_obj = serial.Serial(name, BAUD, timeout=0.25, write_timeout=1)
-        reader = threading.Thread(target=read_serial, daemon=True)
-        reader.start()
-    add_log("Verbunden mit " + name)
-
-
-def send_command(char):
-    with lock:
-        if not port_obj or not port_obj.is_open:
-            raise RuntimeError("Bitte zuerst mit dem Sparki verbinden.")
-        port_obj.write((char + "\n").encode("ascii"))
-
+        if port_obj and getattr(port_obj, "is_open", False): port_obj.close()
+        if fake_mode:
+            port_obj = FakeSparki(); label = "Fake-Sparki"
+        else:
+            if serial is None: raise RuntimeError("PySerial fehlt. Bitte backend/requirements.txt installieren.")
+            port_obj = serial.Serial(name or "COM7", BAUD, timeout=.2, write_timeout=1); label = name or "COM7"
+    add_log("Verbunden mit " + label)
 
 def upload():
     global port_obj
-    if port_obj and port_obj.is_open:
-        port_obj.close()
-        port_obj = None
-    cmd = ["cmd.exe", "/c", str(ROOT / "kompilieren.cmd")]
-    result = subprocess.run(cmd, cwd=ROOT, text=True, capture_output=True, timeout=120)
-    if result.returncode:
-        raise RuntimeError("Kompilierung fehlgeschlagen:\n" + (result.stdout + result.stderr)[-3500:])
-    if not HEX.exists():
-        raise RuntimeError("Kompilierung lieferte keine HEX-Datei.")
-
-    # Sparki/Leonardo-Bootloader durch 1200-baud-Touch starten.
-    touch = serial.Serial("COM7", 1200, timeout=0.1)
-    touch.dtr = True
-    time.sleep(0.1)
-    touch.dtr = False
-    touch.close()
-    deadline = time.time() + 7
-    boot_port = None
+    if port_obj and getattr(port_obj, "is_open", False): port_obj.close(); port_obj = None
+    result = subprocess.run(["cmd.exe", "/c", str(ROOT / "kompilieren.cmd")], cwd=ROOT, text=True, capture_output=True, timeout=120)
+    if result.returncode: raise RuntimeError("Kompilierung fehlgeschlagen:\n" + (result.stdout + result.stderr)[-3500:])
+    if not HEX.exists(): raise RuntimeError("Kompilierung lieferte keine HEX-Datei.")
+    touch = serial.Serial("COM7", 1200, timeout=.1); touch.dtr = True; time.sleep(.1); touch.dtr = False; touch.close()
+    deadline, boot_port = time.time() + 7, None
     while time.time() < deadline:
-        for p in list_ports.comports():
-            if p.vid == 0x27C2 and p.pid == 0x0003:
-                boot_port = p.device
-                break
-        if boot_port:
-            break
-        time.sleep(0.15)
-    if not boot_port:
-        raise RuntimeError("Sparki-Bootloader-Port nicht gefunden. Ist der Roboter per USB verbunden?")
-
-    avrdude = AVR / "bin" / "avrdude.exe"
-    conf = AVR / "etc" / "avrdude.conf"
-    cmd = [str(avrdude), f"-C{conf}", "-q", "-q", "-patmega32u4", "-cavr109",
-           f"-P{boot_port}", "-b57600", "-D", f"-Uflash:w:{HEX}:i"]
-    result = subprocess.run(cmd, cwd=ROOT, text=True, capture_output=True, timeout=45)
-    if result.returncode:
-        raise RuntimeError("Upload fehlgeschlagen:\n" + (result.stdout + result.stderr)[-2500:])
+        boot_port = next((p.device for p in list_ports.comports() if p.vid == 0x27C2 and p.pid == 0x0003), None)
+        if boot_port: break
+        time.sleep(.15)
+    if not boot_port: raise RuntimeError("Sparki-Bootloader-Port nicht gefunden.")
+    result = subprocess.run([str(AVR / "bin" / "avrdude.exe"), f"-C{AVR / 'etc' / 'avrdude.conf'}", "-q", "-q", "-patmega32u4", "-cavr109", f"-P{boot_port}", "-b57600", "-D", f"-Uflash:w:{HEX}:i"], cwd=ROOT, text=True, capture_output=True, timeout=45)
+    if result.returncode: raise RuntimeError("Upload fehlgeschlagen:\n" + (result.stdout + result.stderr)[-2500:])
     add_log("Upload erfolgreich auf " + boot_port)
-    time.sleep(1.5)
 
+def parse_scan(answer):
+    pairs = re.findall(r"(-?\d+):(-?\d+)", answer)
+    readings = [{"angle": int(a), "cm": int(d)} for a,d in pairs]
+    visible = [r for r in readings if r["cm"] >= 0]
+    closest = min(visible, key=lambda r:r["cm"]) if visible else None
+    return {"readings": readings, "closest": closest}
 
 class Handler(BaseHTTPRequestHandler):
-    def log_message(self, fmt, *args):
-        pass
-
+    def log_message(self, fmt, *args): pass
     def respond(self, data, status=200, content_type="application/json; charset=utf-8"):
         body = data if isinstance(data, bytes) else json.dumps(data, ensure_ascii=False).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
+        self.send_response(status); self.send_header("Content-Type", content_type); self.send_header("Cache-Control", "no-store"); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+    def fail(self, exc):
+        if isinstance(exc, RobotError): self.respond({"error": str(exc)}, 409)
+        elif isinstance(exc, ValueError): self.respond({"error": str(exc)}, 400)
+        elif isinstance(exc, RuntimeError) and "zuerst" in str(exc): self.respond({"error": str(exc)}, 503)
+        else: self.respond({"error": str(exc)}, 500)
     def do_GET(self):
+        global running
         path = urlparse(self.path)
-        if path.path == "/":
-            self.respond((ROOT / "web" / "index.html").read_bytes(), content_type="text/html; charset=utf-8")
-        elif path.path == "/api/status":
-            with lock:
-                connected = bool(port_obj and port_obj.is_open)
-            self.respond({"connected": connected, "running": running})
-        elif path.path == "/api/logs":
-            after = int(parse_qs(path.query).get("after", ["0"])[0])
-            with lock:
-                found = [x for x in lines if x["id"] > after]
-            self.respond({"lines": found})
-        else:
-            self.respond({"error": "Nicht gefunden"}, 404)
-
+        try:
+            if path.path == "/": self.respond((ROOT / "web" / "index.html").read_bytes(), content_type="text/html; charset=utf-8")
+            elif path.path == "/api/status":
+                with lock: connected = bool(port_obj and getattr(port_obj, "is_open", True))
+                self.respond({"connected": connected, "running": running, "fake": fake_mode})
+            elif path.path == "/api/logs":
+                after = int(parse_qs(path.query).get("after", ["0"])[0])
+                with lock: found = [x for x in lines if x["id"] > after]
+                self.respond({"lines": found})
+            elif path.path == "/api/distance": self.respond({"cm": int(worker.send("PING").split()[-1])})
+            elif path.path == "/api/light":
+                v = list(map(int, worker.send("LIGHT").split()[2:])); self.respond(dict(zip(("left","center","right"), v)))
+            elif path.path == "/api/edges":
+                v = list(map(int, worker.send("EDGE").split()[2:])); self.respond(dict(zip(("edge_left","line_left","line_center","line_right","edge_right"), v)))
+            else: self.respond({"error":"Nicht gefunden"}, 404)
+        except Exception as exc: self.fail(exc)
     def do_POST(self):
         global running
         try:
-            n = int(self.headers.get("Content-Length", "0"))
-            payload = json.loads(self.rfile.read(n) or b"{}")
+            n = int(self.headers.get("Content-Length", "0")); payload = json.loads(self.rfile.read(n) or b"{}")
             path = urlparse(self.path).path
-            if path == "/api/connect":
-                connect_port(payload.get("port", "COM7"))
-            elif path == "/api/start":
-                send_command("G")
-                running = True
-            elif path == "/api/stop":
-                send_command("S")
-                running = False
-            elif path == "/api/upload":
-                upload()
-                running = True
-            else:
-                self.respond({"error": "Nicht gefunden"}, 404)
-                return
-            self.respond({"ok": True})
-        except Exception as exc:
-            self.respond({"error": str(exc)}, 500)
-
+            if path == "/api/connect": connect_port(payload.get("port", "COM7")); data = {"ok":True}
+            elif path == "/api/start": worker.send("G"); running = True; data = {"ok":True}
+            elif path == "/api/stop": worker.send("S", stop=True); running = False; data = {"ok":True}
+            elif path == "/api/upload": upload(); running = False; data = {"ok":True}
+            elif path == "/api/scan":
+                a,b,s = payload.get("from"),payload.get("to"),payload.get("step")
+                if any(type(v) is not int for v in (a,b,s)) or not (-80<=a<=80 and -80<=b<=80 and 5<=s<=40): raise ValueError("Ungültiger Scan-Bereich oder Schritt.")
+                data = parse_scan(worker.send(f"SCAN {a} {b} {s}"))
+            elif path in ("/api/move", "/api/turn"):
+                key,limit,verb = ("cm",30,"MOVE") if path.endswith("move") else ("deg",180,"TURN")
+                v = payload.get(key)
+                if type(v) not in (int,float) or not -limit<=v<=limit: raise ValueError(f"{key} außerhalb des Limits.")
+                worker.send(f"{verb} {v}"); data = {"ok":True, key:v}
+            elif path == "/api/gripper":
+                action = payload.get("action")
+                if action not in ("open","close"): raise ValueError("action muss open oder close sein.")
+                worker.send("GRIP " + action.upper()); data = {"ok":True,"action":action}
+            else: self.respond({"error":"Nicht gefunden"},404); return
+            self.respond(data)
+        except Exception as exc: self.fail(exc)
 
 if __name__ == "__main__":
-    print("Sparki-Steuerung: http://127.0.0.1:8765")
-    ThreadingHTTPServer(("127.0.0.1", 8765), Handler).serve_forever()
+    parser = argparse.ArgumentParser(); parser.add_argument("--fake", action="store_true"); parser.add_argument("--host", default="127.0.0.1"); args = parser.parse_args()
+    fake_mode = args.fake
+    print(f"Sparki-Steuerung: http://{args.host}:8765")
+    ThreadingHTTPServer((args.host, 8765), Handler).serve_forever()
