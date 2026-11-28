@@ -267,7 +267,8 @@ void verarbeiteZeile() {
     } else {
       Serial.print(F("OK SCAN"));
       for (long winkel = von; winkel <= bis; winkel += schritt) {
-        sparki.servo((int)(-winkel)); delay(150);
+        // Sparki-Servo: positiv = physisch rechts, negativ = physisch links.
+        sparki.servo((int)winkel); delay(150);
         Serial.print(' '); Serial.print(winkel); Serial.print(':'); Serial.print(sparki.ping());
       }
       sparki.servo(0); Serial.println();
