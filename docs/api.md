@@ -59,6 +59,35 @@ Agent-Tools dazu: `beep(hz, ms)`, `show_text(text)`, `show_face(face)`, `clear_d
 - Agent-Tool: `play_melody(notes, gap_ms)` – für jede Tonfolge mit mehr als zwei Tönen statt
   vieler einzelner `beep`-Aufrufe.
 
+## Kopf, Tempo, Gesten, Sprache (aus den Branches `ben` und `talha`)
+
+| Methode | Pfad | Body | Antwort |
+| --- | --- | --- | --- |
+| GET | `/api/ports` | – | `{"ports": [{"device": "COM7", "description": "…"}]}` |
+| POST | `/api/head` | `{"deg": 30}` | `{"ok": true, "deg": 30}` |
+| POST | `/api/speed` | `{"percent": 30}` | `{"ok": true, "percent": 30}` |
+| POST | `/api/autoclear` | `{"on": true}` | `{"ok": true, "on": true}` |
+| POST | `/api/spin` | – | `{"ok": true}` – 360°-Drehung; lief das Linienfolgen, wird es danach fortgesetzt |
+| POST | `/api/hello` | – | `{"ok": true}` – Geste: anhalten, 2 s warten, Kopf 2× −30°/+30°, Kopf 0°, vorherigen Zustand fortsetzen |
+| POST | `/api/voice/start` | – | `{"ok": true}` |
+| POST | `/api/voice/stop` | – | `{"ok": true}` |
+
+Limits (`400`): `deg` −80 … 80, `percent` 30 … 100.
+`/api/spin` und `/api/hello` setzt das Backend aus bestehenden Befehlen zusammen (`S`, `TURN`, `HEAD`, `G`),
+die Firmware braucht dafür nichts Neues. `/api/stop` bricht beide ab.
+
+`/api/status` bekommt zusätzlich: `"speed": 100`, `"autoclear": false`, `"voiceActive": false`,
+`"voiceError": ""`, `"port": "COM7"`.
+
+**Sprachsteuerung** (offline mit Vosk, Englisch, Modell unter `models/`, nicht im Repo):
+`stop`/`halt` → wie `/api/stop` (stoppt auch eine Mission) · `continue`/`resume`/`go`/`start` → `G` ·
+`turn`/`rotate`/`spin` → `/api/spin` · `hello` → `/api/hello` · `slower`/`slow down` → `SPEED 30` ·
+`faster`/`speed up` → `SPEED 100`. Nur fertig erkannte Äußerungen auslösen. Jede Erkennung als
+`INFO VOICE <text>` loggen; Rückmeldung am Sparki: `BEEP 1800 40` und `LCD TEXT <Befehl>`
+(nicht während einer laufenden Mission, dann gehört das Display dem Agenten).
+
+Agent-Tools dazu: `follow_line(on)`, `set_speed(percent)`, `head(deg)`, `autoclear(on)`, `spin()`, `hello()`.
+
 ## Diagnose (neu)
 
 | Methode | Pfad | Body | Antwort |

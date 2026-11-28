@@ -63,6 +63,31 @@ Erlaubt auch während des Linienfolgens (kein `ERR BUSY`), weil keine Motoren be
 
 Fehler: Werte außerhalb der Grenzen → `ERR RANGE`; unbekanntes Gesicht oder Unterbefehl → `ERR UNKNOWN`.
 
+## Kopf, Tempo, Hindernis räumen (aus den Branches `ben` und `talha`)
+
+Gleiches Prinzip: eine Zeile pro Befehl, genau eine Antwortzeile `OK …` / `ERR …`.
+**Keine Einzelbuchstaben-Befehle außer `G` und `S`** – sie zerstören längere Befehle (`LIGHT` → `L`).
+
+| Befehl | Wirkung | Antwort bei Erfolg |
+| --- | --- | --- |
+| `HEAD <grad>` | Sensorkopf auf Winkel stellen, −80 … 80, positiv = rechts. Bleibt dort (SCAN stellt danach wie bisher auf 0) | `OK HEAD 30` |
+| `SPEED <prozent>` | Grundtempo des Linienfolgens, 30 … 100 (nach dem Start 100). Wirkt sofort, auch während des Linienfolgens | `OK SPEED 30` |
+| `AUTOCLEAR ON` / `AUTOCLEAR OFF` | Hindernis räumen während des Linienfolgens ein/aus (nach dem Start AUS) | `OK AUTOCLEAR ON` |
+
+`HEAD`, `SPEED` und `AUTOCLEAR` sind auch während des Linienfolgens erlaubt (kein `ERR BUSY`).
+
+**Hindernis räumen** (nur bei `AUTOCLEAR ON` und laufendem Linienfolgen): Ultraschall regelmäßig
+messen; ist ein Objekt mehrmals hintereinander ≤ 8 cm entfernt → anhalten, Greifer öffnen, ca. 5 cm
+vorfahren, greifen, 90° links drehen, ca. 1 s vorschieben, loslassen, ca. 1 s zurück, 90° rechts
+drehen, Linienfolgen fortsetzen. Kanten-Stopp gilt auch hier. Meldungen (ungefragt, wie `STATUS:LAEUFT`):
+`STATUS:HINDERNIS` beim Beginn, `STATUS:HINDERNIS_FERTIG` danach.
+
+**Linie verloren** (während des Linienfolgens): nach der bisherigen kurzen Suche einmal
+`STATUS:LINIE_VERLOREN` senden, RGB-LED rot blinken lassen, auf der Stelle in kleinen Schritten
+weitersuchen; Linie wiedergefunden → LED aus, `STATUS:LINIE_GEFUNDEN`.
+
+Telemetrie-Format bleibt unverändert.
+
 ## Fehlerantworten
 
 | Antwort | Bedeutung |
