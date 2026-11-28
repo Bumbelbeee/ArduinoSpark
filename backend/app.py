@@ -34,6 +34,9 @@ agent_entries, agent_seq = [], 0
 mission_id_seq = 0
 mission_state = {"mission_id": None, "state": "idle", "summary": "", "tool_calls": 0}
 mission_stop_event = None
+melody_lock = threading.RLock()
+melody_stop_events = set()
+melody_stop_in_progress = 0
 MAX_MISSION_TOOL_CALLS = 30
 OPENAI_API_URL = "https://api.openai.com/v1/responses"
 def lade_env_datei():
@@ -323,6 +326,57 @@ def validate_beep(hz, ms):
     if type(ms) is not int or not 10 <= ms <= 2000:
         raise ValueError("ms muss eine ganze Zahl zwischen 10 und 2000 sein.")
 
+def validate_melody(payload):
+    if not isinstance(payload, dict):
+        raise ValueError("JSON-Objekt erwartet.")
+    notes = payload.get("notes")
+    if not isinstance(notes, list) or not 1 <= len(notes) <= 120:
+        raise ValueError("notes muss eine Liste mit 1 bis 120 Noten sein.")
+    gap_ms = payload.get("gap_ms", 40)
+    if type(gap_ms) is not int or not 0 <= gap_ms <= 500:
+        raise ValueError("gap_ms muss eine ganze Zahl zwischen 0 und 500 sein.")
+    duration_ms = 0
+    for index, note in enumerate(notes, 1):
+        if not isinstance(note, dict):
+            raise ValueError(f"Note {index} muss ein JSON-Objekt sein.")
+        hz, ms = note.get("hz"), note.get("ms")
+        if type(hz) is not int or not (hz == 0 or 100 <= hz <= 5000):
+            raise ValueError(f"hz der Note {index} muss 0 oder zwischen 100 und 5000 sein.")
+        if type(ms) is not int or not 10 <= ms <= 2000:
+            raise ValueError(f"ms der Note {index} muss zwischen 10 und 2000 sein.")
+        duration_ms += ms + gap_ms
+        if duration_ms > 60000:
+            raise ValueError("Die Gesamtdauer der Melodie darf 60000 ms nicht überschreiten.")
+    return notes, gap_ms, duration_ms
+
+def begin_melody_stop():
+    global melody_stop_in_progress
+    with melody_lock:
+        melody_stop_in_progress += 1
+        for cancel_event in tuple(melody_stop_events):
+            cancel_event.set()
+
+def end_melody_stop():
+    global melody_stop_in_progress
+    with melody_lock:
+        melody_stop_in_progress = max(0, melody_stop_in_progress - 1)
+
+def play_melody(notes, gap_ms, cancel_event):
+    for note in notes:
+        if cancel_event.is_set():
+            raise MissionStopped("Mission gestoppt.")
+        hz, ms = note["hz"], note["ms"]
+        if hz:
+            worker.send(f"BEEP {hz} {ms}", cancel_event=cancel_event)
+        deadline = time.monotonic() + (ms + gap_ms) / 1000
+        while True:
+            if cancel_event.is_set():
+                raise MissionStopped("Mission gestoppt.")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            cancel_event.wait(min(0.05, remaining))
+
 def prepare_lcd_text(text):
     if not isinstance(text, str):
         raise ValueError("text muss eine Zeichenkette sein.")
@@ -355,6 +409,15 @@ AGENT_TOOLS = [
     _agent_tool("beep", "Play a tone: hz is frequency in hertz (100 to 5000); ms is duration in milliseconds (10 to 2000).", {
         "hz": {"type": "integer", "minimum": 100, "maximum": 5000},
         "ms": {"type": "integer", "minimum": 10, "maximum": 2000}}, ["hz", "ms"]),
+    _agent_tool("play_melody", "Play a complete list of notes in sequence; each note has hz and ms, use hz 0 for a pause. Use this for every sequence with more than two notes.", {
+        "notes": {"type": "array", "minItems": 1, "maxItems": 120, "items": {
+            "type": "object", "properties": {
+                "hz": {"anyOf": [
+                    {"type": "integer", "const": 0},
+                    {"type": "integer", "minimum": 100, "maximum": 5000}]},
+                "ms": {"type": "integer", "minimum": 10, "maximum": 2000}},
+            "required": ["hz", "ms"], "additionalProperties": False}},
+        "gap_ms": {"type": "integer", "minimum": 0, "maximum": 500}}, ["notes", "gap_ms"]),
     _agent_tool("show_text", "Show 1 to 30 printable ASCII characters on the LCD after German umlauts are transliterated.", {
         "text": {"type": "string", "minLength": 1, "maxLength": 30}}, ["text"]),
     _agent_tool("show_face", "Show a face on the LCD.", {
@@ -368,7 +431,11 @@ AGENT_INSTRUCTIONS = (
     "MOVE is limited to 30 cm per call and TURN to 180 degrees. Explain useful progress briefly, "
     "and update the LCD as your activity changes. While searching or scanning, call show_text('Suche...') "
     "or show_face('thinking'). When the goal is confirmed, call show_face('happy') and beep(880, 200) briefly; "
-    "if the mission fails, call show_face('sad'). Then give a concise final summary in the user's language."
+    "if the mission fails, call show_face('sad'). "
+    "Plane Melodien vollständig im Voraus und spiele sie mit einem einzigen play_melody-Aufruf. "
+    "Benutze beep nur für einzelne Signaltöne. Notentabelle (Hz): C4=262, D4=294, E4=330, F4=349, "
+    "G4=392, A4=440, H4=494, C5=523. Viertel ≈ 350 ms, Halbe ≈ 700 ms. "
+    "Then give a concise final summary in the user's language."
 )
 
 def request_agent(input_value, previous_response_id=None):
@@ -431,6 +498,11 @@ def execute_agent_tool(name, arguments, cancel_event):
         validate_beep(hz, ms)
         worker.send(f"BEEP {hz} {ms}", cancel_event=cancel_event)
         return {"ok": True, "hz": hz, "ms": ms}
+    if name == "play_melody":
+        notes, gap_ms, duration_ms = validate_melody({
+            "notes": arguments.get("notes"), "gap_ms": arguments.get("gap_ms", 40)})
+        play_melody(notes, gap_ms, cancel_event)
+        return {"ok": True, "played": len(notes), "duration_ms": duration_ms}
     if name == "show_text":
         text = prepare_lcd_text(arguments.get("text"))
         worker.send("LCD TEXT " + text, cancel_event=cancel_event)
@@ -576,15 +648,19 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/connect": connect_port(payload.get("port", "COM7")); data = {"ok":True}
             elif path == "/api/start": worker.send("G"); running = True; data = {"ok":True}
             elif path == "/api/stop":
-                stopped_mission = None
-                with agent_lock:
-                    if mission_state["state"] == "running" and mission_stop_event:
-                        mission_stop_event.set()
-                        stopped_mission = mission_state["mission_id"]
-                        mission_state.update(state="stopped", summary="Mission gestoppt.")
-                if stopped_mission is not None:
-                    add_agent_log(stopped_mission, "thought", "Mission über /api/stop gestoppt.")
-                worker.send("S", stop=True); running = False; data = {"ok":True}
+                begin_melody_stop()
+                try:
+                    stopped_mission = None
+                    with agent_lock:
+                        if mission_state["state"] == "running" and mission_stop_event:
+                            mission_stop_event.set()
+                            stopped_mission = mission_state["mission_id"]
+                            mission_state.update(state="stopped", summary="Mission gestoppt.")
+                    if stopped_mission is not None:
+                        add_agent_log(stopped_mission, "thought", "Mission über /api/stop gestoppt.")
+                    worker.send("S", stop=True); running = False; data = {"ok":True}
+                finally:
+                    end_melody_stop()
             elif path == "/api/upload": upload(); running = False; data = {"ok":True}
             elif path == "/api/mission":
                 if not isinstance(payload, dict): raise ValueError("JSON-Objekt erwartet.")
@@ -615,6 +691,21 @@ class Handler(BaseHTTPRequestHandler):
                 validate_beep(hz, ms)
                 worker.send(f"BEEP {hz} {ms}")
                 data = {"ok":True,"hz":hz,"ms":ms}
+            elif path == "/api/melody":
+                notes, gap_ms, duration_ms = validate_melody(payload)
+                with melody_lock:
+                    if melody_stop_in_progress:
+                        self.respond({"error": "STOPPED"}, 409); return
+                    cancel_event = threading.Event()
+                    melody_stop_events.add(cancel_event)
+                try:
+                    play_melody(notes, gap_ms, cancel_event)
+                except MissionStopped:
+                    self.respond({"error": "STOPPED"}, 409); return
+                finally:
+                    with melody_lock:
+                        melody_stop_events.discard(cancel_event)
+                data = {"ok":True,"played":len(notes),"duration_ms":duration_ms}
             elif path == "/api/lcd":
                 if not isinstance(payload, dict): raise ValueError("JSON-Objekt erwartet.")
                 actions = [key for key in ("text", "face", "clear") if key in payload]
