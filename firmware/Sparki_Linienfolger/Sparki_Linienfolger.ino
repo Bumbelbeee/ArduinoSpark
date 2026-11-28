@@ -4,7 +4,7 @@
 #include <string.h>
 
 const int SCHWELLE = 700;
-const int GRUNDTEMPO = 100;
+int GRUNDTEMPO = 100;
 const int LENKSTAERKE = 55;
 const int MIN_TEMPO = 30;
 const int MAX_TEMPO = 100;
@@ -14,6 +14,9 @@ const long BEWEGUNGSABSCHNITT_SCHRITTE = 130;
 const unsigned long SENSORPRUEFUNG_MS = 20;
 const unsigned long HINDERNISPRUEFUNG_MS = 100;
 const unsigned long GREIFERFAHRT_MS = 1000;
+const int AUTOCLEAR_ABSTAND_CM = 8;
+const byte AUTOCLEAR_NOETIGE_TREFFER = 2;
+const unsigned long LED_BLINK_MS = 250;
 
 int letzteAbweichung = 0;
 unsigned long linieVerlorenSeit = 0;
@@ -23,9 +26,16 @@ bool bewegungLaeuft = false;
 bool bewegungAbgebrochen = false;
 bool bewegungFaehrt = false;
 bool greiferOffen = false;
+bool autoclearEin = false;
+bool autoclearLaeuft = false;
+bool linieFehlerAktiv = false;
+bool fehlerLedAn = false;
 byte bewegungsFehler = 0;
 int hindernisAbstand = -1;
 unsigned long letzteHindernispruefung = 0;
+unsigned long letzteAutoclearPruefung = 0;
+unsigned long letzteFehlerBlink = 0;
+byte objektTreffer = 0;
 char befehlPuffer[40];
 byte befehlLaenge = 0;
 
@@ -43,6 +53,11 @@ void starteOderStoppe(char befehl) {
     if (befehl == 'S' || befehl == 's') {
       programmLaeuft = false;
       sparki.moveStop();
+      linieFehlerAktiv = false;
+      fehlerLedAn = false;
+      autoclearLaeuft = false;
+      sparki.RGB(0, 0, 0);
+      objektTreffer = 0;
       if (bewegungLaeuft) {
         bewegungAbgebrochen = true;
         sparki.gripperStop();
@@ -51,6 +66,11 @@ void starteOderStoppe(char befehl) {
     } else if (befehl == 'G' || befehl == 'g') {
       programmLaeuft = true;
       linieVerlorenSeit = 0;
+      linieFehlerAktiv = false;
+      fehlerLedAn = false;
+      sparki.RGB(0, 0, 0);
+      objektTreffer = 0;
+      letzteAutoclearPruefung = millis() - HINDERNISPRUEFUNG_MS;
       Serial.println(F("STATUS:LAEUFT"));
     }
 }
@@ -129,7 +149,7 @@ byte pruefeBewegungssicherheit(bool vorwaerts) {
     return 1;
   }
 
-  if (vorwaerts && !greiferOffen && millis() - letzteHindernispruefung >= HINDERNISPRUEFUNG_MS) {
+  if (vorwaerts && !greiferOffen && !autoclearLaeuft && millis() - letzteHindernispruefung >= HINDERNISPRUEFUNG_MS) {
     letzteHindernispruefung = millis();
     int abstand = sparki.ping_single();
     if (abstand >= 0 && abstand < 4) {
@@ -220,7 +240,7 @@ void drehe(long grad) {
   beendeBewegungsBefehl("TURN", grad, erfolgreich);
 }
 
-void greiferFahren(bool oeffnen) {
+bool greiferFahren(bool oeffnen, bool antwortSenden) {
   bewegungLaeuft = true;
   bewegungFaehrt = false;
   bewegungAbgebrochen = false;
@@ -235,11 +255,113 @@ void greiferFahren(bool oeffnen) {
   sparki.gripperStop();
   bewegungLaeuft = false;
   if (bewegungAbgebrochen) {
-    Serial.println(F("ERR STOPPED"));
+    if (antwortSenden) Serial.println(F("ERR STOPPED"));
+    return false;
   } else {
     greiferOffen = oeffnen;
-    Serial.print(F("OK GRIP ")); Serial.println(oeffnen ? F("OPEN") : F("CLOSE"));
+    if (antwortSenden) {
+      Serial.print(F("OK GRIP ")); Serial.println(oeffnen ? F("OPEN") : F("CLOSE"));
+    }
+    return true;
   }
+}
+
+bool fahreZeitSchrittweise(int linksRichtung, int rechtsRichtung, unsigned long dauer) {
+  bewegungsFehler = 0;
+  bewegungAbgebrochen = false;
+  bewegungLaeuft = true;
+  bewegungFaehrt = true;
+  sparki.motorRotate(MOTOR_LEFT, linksRichtung, MAX_TEMPO);
+  sparki.motorRotate(MOTOR_RIGHT, rechtsRichtung, MAX_TEMPO);
+
+  unsigned long start = millis();
+  unsigned long letzteSensorpruefung = start;
+  while (!bewegungAbgebrochen && bewegungsFehler == 0 && millis() - start < dauer) {
+    leseBefehle();
+    if (bewegungAbgebrochen) break;
+
+    if (millis() - letzteSensorpruefung >= SENSORPRUEFUNG_MS) {
+      letzteSensorpruefung = millis();
+      byte sicherheitsFehler = pruefeBewegungssicherheit(linksRichtung == DIR_CCW && rechtsRichtung == DIR_CW);
+      if (sicherheitsFehler != 0) bewegungsFehler = sicherheitsFehler;
+      if (millis() - letzteAusgabe >= 1000) sendeBewegungsTelemetrie();
+    }
+    delay(1);
+  }
+
+  sparki.moveStop();
+  bewegungFaehrt = false;
+  bewegungLaeuft = false;
+  return !bewegungAbgebrochen && bewegungsFehler == 0;
+}
+
+bool autoclearKannWeiter() {
+  leseBefehle();
+  return programmLaeuft;
+}
+
+void raeumeHindernis() {
+  autoclearLaeuft = true;
+  objektTreffer = 0;
+  sparki.moveStop();
+  Serial.println(F("STATUS:HINDERNIS"));
+
+  bewegungsFehler = 0;
+  bool erfolgreich = autoclearKannWeiter() && greiferFahren(true, false);
+  if (erfolgreich && autoclearKannWeiter()) {
+    long schritte = (long)(STEPS_PER_CM * 5);
+    erfolgreich = bewegeSchrittweise(schritte, DIR_CCW, DIR_CW, true);
+  }
+  if (erfolgreich && autoclearKannWeiter()) erfolgreich = greiferFahren(false, false);
+  if (erfolgreich && autoclearKannWeiter()) {
+    long schritte = (long)(STEPS_PER_DEGREE * 90);
+    erfolgreich = bewegeSchrittweise(schritte, DIR_CW, DIR_CW, false);
+  }
+  if (erfolgreich && autoclearKannWeiter()) {
+    erfolgreich = fahreZeitSchrittweise(DIR_CCW, DIR_CW, 1000);
+  }
+  if (erfolgreich && autoclearKannWeiter()) erfolgreich = greiferFahren(true, false);
+  if (erfolgreich && autoclearKannWeiter()) {
+    erfolgreich = fahreZeitSchrittweise(DIR_CW, DIR_CCW, 1000);
+  }
+  if (erfolgreich && autoclearKannWeiter()) {
+    long schritte = (long)(STEPS_PER_DEGREE * 90);
+    erfolgreich = bewegeSchrittweise(schritte, DIR_CCW, DIR_CCW, false);
+  }
+
+  if (autoclearKannWeiter() && bewegungsFehler == 0 && erfolgreich) {
+    Serial.println(F("STATUS:HINDERNIS_FERTIG"));
+  } else if (bewegungsFehler == 1) {
+    programmLaeuft = false;
+    sparki.moveStop();
+  }
+  autoclearLaeuft = false;
+  objektTreffer = 0;
+}
+
+void pruefeAutoclearHindernis() {
+  if (!programmLaeuft || !autoclearEin || autoclearLaeuft || bewegungLaeuft) return;
+  if (millis() - letzteAutoclearPruefung < HINDERNISPRUEFUNG_MS) return;
+  letzteAutoclearPruefung = millis();
+
+  int abstand = sparki.ping_single();
+  if (abstand >= 0 && abstand <= AUTOCLEAR_ABSTAND_CM) {
+    if (objektTreffer < 255) objektTreffer++;
+  } else {
+    objektTreffer = 0;
+  }
+
+  if (objektTreffer >= AUTOCLEAR_NOETIGE_TREFFER) raeumeHindernis();
+}
+
+bool sucheLinieSchrittweise() {
+  long schritte = (long)(STEPS_PER_DEGREE * 3);
+  bool erfolgreich = bewegeSchrittweise(schritte, DIR_CW, DIR_CW, false);
+  if (!erfolgreich && bewegungsFehler == 1) {
+    programmLaeuft = false;
+    sparki.moveStop();
+  }
+  return erfolgreich;
 }
 
 void zeichneGesichtHappy() {
@@ -306,12 +428,42 @@ void verarbeiteZeile() {
   while (*werte == ' ' || *werte == '\t') werte++;
 
   if (bewegungLaeuft && strcmp(arg, "STATUS") && strcmp(arg, "PING") && strcmp(arg, "LIGHT") && strcmp(arg, "EDGE") &&
-      strcmp_P(arg, PSTR("BEEP")) && strcmp_P(arg, PSTR("LCD"))) {
+      strcmp_P(arg, PSTR("BEEP")) && strcmp_P(arg, PSTR("LCD")) && strcmp_P(arg, PSTR("HEAD")) &&
+      strcmp_P(arg, PSTR("SPEED")) && strcmp_P(arg, PSTR("AUTOCLEAR"))) {
     Serial.println(F("ERR BUSY"));
     return;
   }
 
-  if (!strcmp(arg, "PING")) {
+  if (!strcmp_P(arg, PSTR("HEAD"))) {
+    long grad;
+    if (!leseGanzzahl(werte, &grad) || grad < -80 || grad > 80) {
+      Serial.println(F("ERR RANGE"));
+    } else {
+      sparki.servo((int)grad);
+      Serial.print(F("OK HEAD ")); Serial.println(grad);
+    }
+  } else if (!strcmp_P(arg, PSTR("SPEED"))) {
+    long tempo;
+    if (!leseGanzzahl(werte, &tempo) || tempo < MIN_TEMPO || tempo > MAX_TEMPO) {
+      Serial.println(F("ERR RANGE"));
+    } else {
+      GRUNDTEMPO = (int)tempo;
+      Serial.print(F("OK SPEED ")); Serial.println(tempo);
+    }
+  } else if (!strcmp_P(arg, PSTR("AUTOCLEAR"))) {
+    if (!strcmp_P(werte, PSTR("ON"))) {
+      autoclearEin = true;
+      objektTreffer = 0;
+      letzteAutoclearPruefung = millis() - HINDERNISPRUEFUNG_MS;
+      Serial.println(F("OK AUTOCLEAR ON"));
+    } else if (!strcmp_P(werte, PSTR("OFF"))) {
+      autoclearEin = false;
+      objektTreffer = 0;
+      Serial.println(F("OK AUTOCLEAR OFF"));
+    } else {
+      Serial.println(F("ERR RANGE"));
+    }
+  } else if (!strcmp(arg, "PING")) {
     Serial.print(F("OK PING ")); Serial.println(bewegungLaeuft ? sparki.ping_single() : sparki.ping());
   } else if (!strcmp(arg, "LIGHT")) {
     Serial.print(F("OK LIGHT ")); Serial.print(sparki.lightLeft()); Serial.print(' ');
@@ -433,7 +585,7 @@ void verarbeiteZeile() {
       Serial.println(F("ERR RANGE"));
     } else {
       sparki.moveStop();
-      greiferFahren(oeffnen);
+      greiferFahren(oeffnen, true);
     }
   } else {
     Serial.println(F("ERR UNKNOWN"));
@@ -472,6 +624,12 @@ void loop() {
 
   if (programmLaeuft) {
     if (linieErkannt) {
+      if (linieFehlerAktiv) {
+        linieFehlerAktiv = false;
+        fehlerLedAn = false;
+        sparki.RGB(0, 0, 0);
+        Serial.println(F("STATUS:LINIE_GEFUNDEN"));
+      }
       abweichung = ((signalRechts - signalLinks) * 100) / summe;
       letzteAbweichung = abweichung;
       linieVerlorenSeit = 0;
@@ -495,12 +653,26 @@ void loop() {
           sparki.moveStop();
         }
       } else {
-        sparki.moveStop();
+        if (!linieFehlerAktiv) {
+          linieFehlerAktiv = true;
+          fehlerLedAn = true;
+          letzteFehlerBlink = millis();
+          sparki.RGB(100, 0, 0);
+          Serial.println(F("STATUS:LINIE_VERLOREN"));
+        } else if (millis() - letzteFehlerBlink >= LED_BLINK_MS) {
+          letzteFehlerBlink = millis();
+          fehlerLedAn = !fehlerLedAn;
+          if (fehlerLedAn) sparki.RGB(100, 0, 0);
+          else sparki.RGB(0, 0, 0);
+        }
+        sucheLinieSchrittweise();
       }
     }
   } else {
     sparki.moveStop();
   }
+
+  pruefeAutoclearHindernis();
 
   if (millis() - letzteAusgabe >= 1000) {
     sendeTelemetrie(links, mitte, rechts, abweichung, linksTempo, rechtsTempo);
