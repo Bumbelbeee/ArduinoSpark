@@ -4,7 +4,7 @@ from pathlib import Path
 from datetime import datetime
 from queue import Queue, Empty
 import argparse, json, subprocess, threading, time, re
-import os, socket, sys
+import os, socket, sys, urllib.error, urllib.request
 try:
     import serial
     from serial.tools import list_ports
@@ -28,9 +28,32 @@ version = "unbekannt"
 port_obj = None
 commands = Queue()
 urgent = Queue()
+agent_lock = threading.RLock()
+agent_entries, agent_seq = [], 0
+mission_id_seq = 0
+mission_state = {"mission_id": None, "state": "idle", "summary": "", "tool_calls": 0}
+mission_stop_event = None
+MAX_MISSION_TOOL_CALLS = 30
+OPENAI_API_URL = "https://api.openai.com/v1/responses"
+OPENAI_MODEL = os.environ.get("OPENAI_MODEL", "gpt-5.6-terra").strip() or "gpt-5.6-terra"
+
+class MissionStopped(Exception): pass
+
+def redact_secrets(text):
+    text = str(text)
+    api_key = os.environ.get("OPENAI_API_KEY", "")
+    if api_key:
+        text = text.replace(api_key, "[REDACTED]")
+    return re.sub(r"\bsk-[A-Za-z0-9_-]{20,}\b", "[REDACTED]", text)
+
+def redact_value(value):
+    if isinstance(value, str): return redact_secrets(value)
+    if isinstance(value, list): return [redact_value(item) for item in value]
+    if isinstance(value, dict): return {redact_secrets(key): redact_value(item) for key, item in value.items()}
+    return value
 
 def write_log(kind, text):
-    line_text = str(text).replace("\r", " ").replace("\n", " ").replace("\0", " ").strip()
+    line_text = redact_secrets(text).replace("\r", " ").replace("\n", " ").replace("\0", " ").strip()
     timestamp = datetime.now().strftime("%H:%M:%S.%f")[:-3]
     with log_file_lock:
         try:
@@ -54,9 +77,27 @@ def start_log_session():
 
 def add_log(text, kind="INFO"):
     global seq
+    text = redact_secrets(text)
     with lock:
         seq += 1; lines.append({"id": seq, "text": text}); del lines[:-500]
     write_log(kind, text)
+
+def add_agent_log(mission_id, entry_type, text, data=None):
+    global agent_seq
+    safe_text = redact_secrets(text)
+    safe_data = redact_value(data if data is not None else {})
+    with agent_lock:
+        agent_seq += 1
+        entry = {"id": agent_seq, "mission_id": mission_id, "type": entry_type, "text": safe_text, "data": safe_data}
+        agent_entries.append(entry)
+    write_log("INFO", f"AGENT mission_id={mission_id} type={entry_type} text={safe_text}")
+    return entry
+
+def update_mission(mission_id, **changes):
+    with agent_lock:
+        if mission_state["mission_id"] != mission_id: return False
+        mission_state.update(changes)
+        return True
 
 class SerialWorker:
     def __init__(self):
@@ -68,7 +109,9 @@ class SerialWorker:
             except Empty:
                 try: item = commands.get(timeout=.1)
                 except Empty: continue
-            command, event, result = item
+            command, event, result, cancel_event = item
+            if command != "S" and cancel_event and cancel_event.is_set():
+                result.append(MissionStopped("Mission gestoppt.")); event.set(); continue
             with lock: p = port_obj
             if not p or not getattr(p, "is_open", True):
                 result.append(RuntimeError("Bitte zuerst mit dem Sparki verbinden.")); event.set(); continue
@@ -82,7 +125,7 @@ class SerialWorker:
                         try: stop_item = urgent.get_nowait()
                         except Empty: stop_item = None
                         if stop_item:
-                            stop_command, stop_event, stop_result = stop_item
+                            stop_command, stop_event, stop_result, _ = stop_item
                             write_log("TX", stop_command)
                             p.write(b"S\n")
                             stop_result.append("STATUS:GESTOPPT"); stop_event.set()
@@ -100,11 +143,15 @@ class SerialWorker:
                     add_log(text)
                 if answer is None: raise TimeoutError("Timeout bei " + command)
                 result.append(answer)
-            except Exception as exc: result.append(exc)
+            except Exception as exc:
+                write_log("ERR", f"Serial {command}: {exc}")
+                result.append(exc)
             event.set()
-    def send(self, command, stop=False):
+    def send(self, command, stop=False, cancel_event=None):
+        if command != "S" and cancel_event and cancel_event.is_set():
+            raise MissionStopped("Mission gestoppt.")
         event, result = threading.Event(), []
-        (urgent if stop else commands).put((command, event, result))
+        (urgent if stop else commands).put((command, event, result, cancel_event))
         if not event.wait(20): raise TimeoutError("Timeout bei " + command)
         if result and isinstance(result[0], Exception): raise result[0]
         answer = result[0] if result else ""
@@ -112,6 +159,7 @@ class SerialWorker:
         return answer
 
 class RobotError(Exception): pass
+class MissionConflict(Exception): pass
 worker = SerialWorker()
 
 class SparkiHTTPServer(ThreadingHTTPServer):
@@ -202,6 +250,172 @@ def parse_scan(answer):
     closest = min(visible, key=lambda r:r["cm"]) if visible else None
     return {"readings": readings, "closest": closest}
 
+def _agent_tool(name, description, properties=None, required=None):
+    return {"type": "function", "name": name, "description": description,
+            "parameters": {"type": "object", "properties": properties or {},
+                           "required": required or [], "additionalProperties": False}, "strict": True}
+
+AGENT_TOOLS = [
+    _agent_tool("get_distance", "Measure the distance straight ahead in centimeters."),
+    _agent_tool("scan", "Sweep the ultrasonic sensor across angles from -80 to 80 degrees.", {
+        "from": {"type": "integer", "minimum": -80, "maximum": 80},
+        "to": {"type": "integer", "minimum": -80, "maximum": 80},
+        "step": {"type": "integer", "minimum": 5, "maximum": 40}}, ["from", "to", "step"]),
+    _agent_tool("get_light", "Read the three light sensors."),
+    _agent_tool("get_edges", "Read the five floor sensors from left to right."),
+    _agent_tool("move", "Move straight by centimeters. The allowed range is -30 to 30.", {
+        "cm": {"type": "number", "minimum": -30, "maximum": 30}}, ["cm"]),
+    _agent_tool("turn", "Turn in place by degrees. Positive is right, negative is left; range -180 to 180.", {
+        "deg": {"type": "number", "minimum": -180, "maximum": 180}}, ["deg"]),
+    _agent_tool("gripper", "Open or close the gripper.", {
+        "action": {"type": "string", "enum": ["open", "close"]}}, ["action"]),
+]
+
+AGENT_INSTRUCTIONS = (
+    "You control an ArcBotics Sparki using only its sensors and the listed tools; it has no camera. "
+    "Inspect sensors before moving, use small cautious movements, and stop if readings are unclear. "
+    "MOVE is limited to 30 cm per call and TURN to 180 degrees. Explain useful progress briefly, "
+    "then give a concise final summary in the user's language."
+)
+
+def request_agent(input_value, previous_response_id=None):
+    api_key = os.environ.get("OPENAI_API_KEY", "").strip()
+    if not api_key: raise RuntimeError("OPENAI_API_KEY fehlt.")
+    model = os.environ.get("OPENAI_MODEL", OPENAI_MODEL).strip() or OPENAI_MODEL
+    payload = {"model": model, "instructions": AGENT_INSTRUCTIONS,
+               "tools": AGENT_TOOLS, "parallel_tool_calls": False, "max_output_tokens": 800}
+    if previous_response_id:
+        payload["previous_response_id"] = previous_response_id
+        payload["input"] = input_value
+    else:
+        payload["input"] = input_value
+    request = urllib.request.Request(OPENAI_API_URL,
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers={"Authorization": "Bearer " + api_key, "Content-Type": "application/json"}, method="POST")
+    try:
+        with urllib.request.urlopen(request, timeout=45) as response:
+            result = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        raise RuntimeError(f"OpenAI API Fehler (HTTP {exc.code}).") from None
+    except urllib.error.URLError:
+        raise RuntimeError("OpenAI API ist nicht erreichbar.") from None
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise RuntimeError("OpenAI API lieferte keine gültige JSON-Antwort.") from None
+    if not isinstance(result, dict): raise RuntimeError("OpenAI API lieferte eine ungültige Antwort.")
+    if result.get("status") in ("failed", "incomplete"):
+        raise RuntimeError("OpenAI API konnte die Mission nicht vollständig beantworten.")
+    return result
+
+def execute_agent_tool(name, arguments, cancel_event):
+    if cancel_event.is_set(): raise MissionStopped("Mission gestoppt.")
+    if not isinstance(arguments, dict): raise ValueError("Tool-Argumente müssen ein JSON-Objekt sein.")
+    if name == "get_distance": return {"cm": int(worker.send("PING", cancel_event=cancel_event).split()[-1])}
+    if name == "scan":
+        a, b, step = arguments.get("from"), arguments.get("to"), arguments.get("step")
+        if any(type(value) is not int for value in (a, b, step)) or not (-80 <= a <= 80 and -80 <= b <= 80 and 5 <= step <= 40):
+            raise ValueError("Ungültiger Scan-Bereich oder Schritt.")
+        return parse_scan(worker.send(f"SCAN {a} {b} {step}", cancel_event=cancel_event))
+    if name == "get_light":
+        values = list(map(int, worker.send("LIGHT", cancel_event=cancel_event).split()[2:]))
+        return dict(zip(("left", "center", "right"), values))
+    if name == "get_edges":
+        values = list(map(int, worker.send("EDGE", cancel_event=cancel_event).split()[2:]))
+        return dict(zip(("edge_left", "line_left", "line_center", "line_right", "edge_right"), values))
+    if name in ("move", "turn"):
+        key, limit, command = ("cm", 30, "MOVE") if name == "move" else ("deg", 180, "TURN")
+        value = arguments.get(key)
+        if type(value) not in (int, float) or not -limit <= value <= limit:
+            raise ValueError(f"{key} außerhalb des Limits.")
+        worker.send(f"{command} {value}", cancel_event=cancel_event)
+        return {"ok": True, key: value}
+    if name == "gripper":
+        action = arguments.get("action")
+        if action not in ("open", "close"): raise ValueError("action muss open oder close sein.")
+        worker.send("GRIP " + action.upper(), cancel_event=cancel_event)
+        return {"ok": True, "action": action}
+    raise ValueError("Unbekanntes Agent-Tool.")
+
+def stop_mission_robot():
+    try:
+        worker.send("S", stop=True)
+        return None
+    except Exception as exc:
+        write_log("ERR", f"Mission-Stopp fehlgeschlagen: {exc}")
+        return exc
+
+def run_mission(mission_id, text, cancel_event):
+    try:
+        add_agent_log(mission_id, "thought", "Mission gestartet.", {"text": text})
+        next_input, previous_response_id = text, None
+        for _ in range(64):
+            if cancel_event.is_set(): return
+            response = request_agent(next_input, previous_response_id)
+            if cancel_event.is_set(): return
+            response_id = response.get("id")
+            output = response.get("output", [])
+            messages, calls = [], []
+            if not isinstance(output, list): raise RuntimeError("OpenAI API lieferte ungültige Ausgabedaten.")
+            for item in output:
+                if not isinstance(item, dict): continue
+                if item.get("type") == "function_call": calls.append(item)
+                elif item.get("type") == "message":
+                    for content in item.get("content", []):
+                        if isinstance(content, dict) and content.get("type") == "output_text" and content.get("text"):
+                            messages.append(content["text"])
+            for message in messages:
+                add_agent_log(mission_id, "thought", message)
+            if not calls:
+                summary = "\n".join(messages).strip() or "Mission abgeschlossen."
+                if cancel_event.is_set(): return
+                update_mission(mission_id, state="done", summary=redact_secrets(summary))
+                add_agent_log(mission_id, "done", summary)
+                return
+            if not isinstance(response_id, str) or not response_id:
+                raise RuntimeError("OpenAI API-Antwort hat keine Response-ID für Tool-Ergebnisse.")
+            tool_outputs = []
+            for call in calls:
+                if cancel_event.is_set(): return
+                name = call.get("name", "")
+                call_id = call.get("call_id", "")
+                raw_arguments = call.get("arguments", "{}")
+                try:
+                    arguments = json.loads(raw_arguments) if isinstance(raw_arguments, str) else raw_arguments
+                except (ValueError, TypeError):
+                    arguments = None
+                with agent_lock:
+                    if mission_state["mission_id"] != mission_id: return
+                    mission_state["tool_calls"] += 1
+                    tool_count = mission_state["tool_calls"]
+                add_agent_log(mission_id, "tool_call", name, {"arguments": arguments if arguments is not None else raw_arguments})
+                try:
+                    result = execute_agent_tool(name, arguments, cancel_event)
+                except MissionStopped:
+                    return
+                except Exception as exc:
+                    result = {"error": redact_secrets(exc)}
+                result = redact_value(result)
+                add_agent_log(mission_id, "tool_result", json.dumps(result, ensure_ascii=False), result)
+                if cancel_event.is_set(): return
+                if tool_count >= MAX_MISSION_TOOL_CALLS:
+                    cancel_event.set()
+                    stop_mission_robot()
+                    summary = f"Maximal {MAX_MISSION_TOOL_CALLS} Tool-Calls erreicht; Roboter gestoppt."
+                    update_mission(mission_id, state="failed", summary=summary)
+                    add_agent_log(mission_id, "error", summary)
+                    return
+                if cancel_event.is_set(): return
+                tool_outputs.append({"type": "function_call_output", "call_id": call_id,
+                                     "output": json.dumps(result, ensure_ascii=False)})
+            previous_response_id, next_input = response_id, tool_outputs
+        raise RuntimeError("Agent überschritt die maximale Zahl von Antwortschritten.")
+    except Exception as exc:
+        if cancel_event.is_set(): return
+        summary = redact_secrets(str(exc))
+        cancel_event.set()
+        stop_mission_robot()
+        update_mission(mission_id, state="failed", summary=summary)
+        add_agent_log(mission_id, "error", summary)
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args): pass
     def respond(self, data, status=200, content_type="application/json; charset=utf-8"):
@@ -211,7 +425,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status); self.send_header("Content-Type", content_type); self.send_header("Cache-Control", "no-store"); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
     def fail(self, exc):
         write_log("ERR", f"{self.command} {self.path}: {exc}")
-        if isinstance(exc, RobotError): self.respond({"error": str(exc)}, 409)
+        if isinstance(exc, (RobotError, MissionConflict)): self.respond({"error": str(exc)}, 409)
         elif isinstance(exc, ValueError): self.respond({"error": str(exc)}, 400)
         elif isinstance(exc, RuntimeError) and "zuerst" in str(exc): self.respond({"error": str(exc)}, 503)
         else: self.respond({"error": str(exc)}, 500)
@@ -227,6 +441,13 @@ class Handler(BaseHTTPRequestHandler):
                 after = int(parse_qs(path.query).get("after", ["0"])[0])
                 with lock: found = [x for x in lines if x["id"] > after]
                 self.respond({"lines": found})
+            elif path.path == "/api/mission":
+                with agent_lock: current = dict(mission_state)
+                self.respond(current)
+            elif path.path == "/api/agent-log":
+                after = int(parse_qs(path.query).get("after", ["0"])[0])
+                with agent_lock: found = [entry.copy() for entry in agent_entries if entry["id"] > after]
+                self.respond({"entries": found})
             elif path.path == "/api/distance": self.respond({"cm": int(worker.send("PING").split()[-1])})
             elif path.path == "/api/light":
                 v = list(map(int, worker.send("LIGHT").split()[2:])); self.respond(dict(zip(("left","center","right"), v)))
@@ -235,7 +456,7 @@ class Handler(BaseHTTPRequestHandler):
             else: self.respond({"error":"Nicht gefunden"}, 404)
         except Exception as exc: self.fail(exc)
     def do_POST(self):
-        global running
+        global running, mission_id_seq, mission_stop_event
         try:
             n = int(self.headers.get("Content-Length", "0")); raw_body = self.rfile.read(n)
             self.request_body = raw_body.decode("utf-8", errors="replace") if raw_body else "-"
@@ -243,8 +464,31 @@ class Handler(BaseHTTPRequestHandler):
             path = urlparse(self.path).path
             if path == "/api/connect": connect_port(payload.get("port", "COM7")); data = {"ok":True}
             elif path == "/api/start": worker.send("G"); running = True; data = {"ok":True}
-            elif path == "/api/stop": worker.send("S", stop=True); running = False; data = {"ok":True}
+            elif path == "/api/stop":
+                stopped_mission = None
+                with agent_lock:
+                    if mission_state["state"] == "running" and mission_stop_event:
+                        mission_stop_event.set()
+                        stopped_mission = mission_state["mission_id"]
+                        mission_state.update(state="stopped", summary="Mission gestoppt.")
+                if stopped_mission is not None:
+                    add_agent_log(stopped_mission, "thought", "Mission über /api/stop gestoppt.")
+                worker.send("S", stop=True); running = False; data = {"ok":True}
             elif path == "/api/upload": upload(); running = False; data = {"ok":True}
+            elif path == "/api/mission":
+                if not isinstance(payload, dict): raise ValueError("JSON-Objekt erwartet.")
+                text = payload.get("text")
+                if not isinstance(text, str) or not text.strip(): raise ValueError("text muss ein nicht leerer Text sein.")
+                with agent_lock:
+                    if mission_state["state"] == "running": raise MissionConflict("Eine Mission läuft bereits.")
+                    mission_id_seq += 1
+                    mission_id = mission_id_seq
+                    mission_stop_event = threading.Event()
+                    cancel_event = mission_stop_event
+                    mission_state.update(mission_id=mission_id, state="running", summary="", tool_calls=0)
+                thread = threading.Thread(target=run_mission, args=(mission_id, text.strip(), cancel_event), daemon=True)
+                thread.start()
+                data = {"ok":True,"mission_id":mission_id}
             elif path == "/api/client-log":
                 if not isinstance(payload, dict): raise ValueError("JSON-Objekt erwartet.")
                 source, text = payload.get("source"), payload.get("text")
