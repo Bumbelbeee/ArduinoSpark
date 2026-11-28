@@ -13,7 +13,7 @@ except ImportError:
     serial = None
     list_ports = None
 from fake_sparki import FakeSparki
-from voice import VoiceListener
+from voice import VoiceListener, remove_wake_word
 
 ROOT = Path(__file__).resolve().parent.parent
 SPARKI = Path(r"C:\Program Files (x86)\SparkiDuino")
@@ -33,6 +33,8 @@ autoclear = False
 voice_active = False
 voice_error = ""
 voice_listener = None
+voice_paused = False
+voice_last_heard = ""
 fake_mode = False
 version = "unbekannt"
 port_obj = None
@@ -394,6 +396,47 @@ def _voice_recognized(text):
 def _voice_info(text):
     add_log(text, "INFO")
 
+def _voice_wake():
+    def feedback():
+        try:
+            worker.send("BEEP 880 120")
+            worker.send("LCD FACE SURPRISED")
+        except Exception as exc:
+            add_log(f"Weckwort-Rückmeldung fehlgeschlagen: {exc}", "ERR")
+    threading.Thread(target=feedback, daemon=True).start()
+
+def _voice_transcription_failed(message):
+    global voice_error
+    with lock:
+        voice_error = str(message)
+    add_log("Transkription fehlgeschlagen: " + str(message), "ERR")
+
+def _voice_heard(text, cancel_event=None):
+    global voice_last_heard, voice_error
+    if cancel_event and cancel_event.is_set():
+        return
+    text = remove_wake_word(text).strip()
+    with lock:
+        voice_last_heard = text
+        paused = voice_paused
+        if not paused:
+            voice_error = ""
+    add_log("HEARD" + (" " + text if text else ""), "INFO")
+    if paused or not text or (cancel_event and cancel_event.is_set()):
+        return
+    try:
+        _start_voice_mission(text, cancel_event)
+    except Exception as exc:
+        add_log(f"Sprachmission konnte nicht gestartet werden: {exc}", "ERR")
+
+def set_voice_paused(paused):
+    global voice_paused
+    with lock:
+        voice_paused = paused
+        listener = voice_listener
+    if listener:
+        listener.set_paused(paused)
+
 def _handle_voice_command(command, text):
     with agent_lock:
         mission_was_running = mission_state["state"] == "running"
@@ -433,20 +476,29 @@ def start_voice():
             voice_listener = VoiceListener(
                 VOICE_MODEL, _handle_voice_command, _voice_failed,
                 _voice_state_changed, _voice_recognized, _voice_info,
+                _voice_heard, _voice_transcription_failed, _voice_wake,
             )
         listener = voice_listener
+        paused = voice_paused
+    listener.set_paused(paused)
     listener.start()
 
 def stop_voice():
-    global voice_active
+    global voice_active, voice_paused
     with lock:
         listener = voice_listener
         voice_active = False
+        voice_paused = False
     if listener:
+        listener.set_paused(False)
         listener.stop()
 
 def stop_robot():
     global running, mission_stop_event
+    with lock:
+        listener = voice_listener
+    if listener:
+        listener.cancel_transcription()
     cancel_gesture()
     begin_melody_stop()
     try:
@@ -638,6 +690,14 @@ def prepare_lcd_text(text):
         raise ValueError("text darf nach Umlautersetzung nur druckbares ASCII enthalten.")
     return text
 
+def prepare_say_text(text):
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("say text muss eine nicht leere Zeichenkette sein.")
+    text = text.translate(LCD_TRANSLATION)
+    text = "".join(char if 32 <= ord(char) <= 126 else " " for char in text)
+    text = re.sub(r"\s+", " ", text).strip()
+    return text[:30] or "..."
+
 def _agent_tool(name, description, properties=None, required=None):
     return {"type": "function", "name": name, "description": description,
             "parameters": {"type": "object", "properties": properties or {},
@@ -667,6 +727,8 @@ AGENT_TOOLS = [
         "on": {"type": "boolean"}}, ["on"]),
     _agent_tool("spin", "Perform a full 360-degree spin, then resume line following if it was active."),
     _agent_tool("hello", "Pause and wave the sensor head, then resume line following if it was active."),
+    _agent_tool("say", "Say a short, unformatted message to the user in the user's language.", {
+        "text": {"type": "string", "minLength": 1, "maxLength": 2000}}, ["text"]),
     _agent_tool("beep", "Play a tone: hz is frequency in hertz (100 to 5000); ms is duration in milliseconds (10 to 2000).", {
         "hz": {"type": "integer", "minimum": 100, "maximum": 5000},
         "ms": {"type": "integer", "minimum": 10, "maximum": 2000}}, ["hz", "ms"]),
@@ -697,7 +759,9 @@ AGENT_INSTRUCTIONS = (
     "Plane Melodien vollständig im Voraus und spiele sie mit einem einzigen play_melody-Aufruf. "
     "Benutze beep nur für einzelne Signaltöne. Notentabelle (Hz): C4=262, D4=294, E4=330, F4=349, "
     "G4=392, A4=440, H4=494, C5=523. Viertel ≈ 350 ms, Halbe ≈ 700 ms. "
-    "Then give a concise final summary in the user's language."
+    "Du sprichst mit Menschen. Bestätige Aufgaben kurz mit say, sag bei wichtigen Schritten kurz, "
+    "was du tust, und gib am Ende das Ergebnis mit say in 1-2 Sätzen in der Sprache des Nutzers bekannt. "
+    "Keine Markdown-Formatierung in say."
 )
 
 def request_agent(input_value, previous_response_id=None):
@@ -728,7 +792,7 @@ def request_agent(input_value, previous_response_id=None):
         raise RuntimeError("OpenAI API konnte die Mission nicht vollständig beantworten.")
     return result
 
-def execute_agent_tool(name, arguments, cancel_event):
+def execute_agent_tool(name, arguments, cancel_event, mission_id=None):
     if cancel_event.is_set(): raise MissionStopped("Mission gestoppt.")
     if not isinstance(arguments, dict): raise ValueError("Tool-Argumente müssen ein JSON-Objekt sein.")
     if name == "get_distance": return {"cm": int(worker.send("PING", cancel_event=cancel_event).split()[-1])}
@@ -774,6 +838,13 @@ def execute_agent_tool(name, arguments, cancel_event):
     if name in ("spin", "hello"):
         run_agent_gesture(name, cancel_event)
         return {"ok": True}
+    if name == "say":
+        text = arguments.get("text")
+        display_text = prepare_say_text(text)
+        add_agent_log(mission_id, "say", text)
+        worker.send("LCD TEXT " + display_text, cancel_event=cancel_event)
+        worker.send("LCD FACE HAPPY", cancel_event=cancel_event)
+        return {"ok": True, "displayed": display_text}
     if name == "beep":
         hz, ms = arguments.get("hz"), arguments.get("ms")
         validate_beep(hz, ms)
@@ -852,7 +923,7 @@ def run_mission(mission_id, text, cancel_event):
                     tool_count = mission_state["tool_calls"]
                 add_agent_log(mission_id, "tool_call", name, {"arguments": arguments if arguments is not None else raw_arguments})
                 try:
-                    result = execute_agent_tool(name, arguments, cancel_event)
+                    result = execute_agent_tool(name, arguments, cancel_event, mission_id)
                 except MissionStopped:
                     return
                 except Exception as exc:
@@ -880,6 +951,28 @@ def run_mission(mission_id, text, cancel_event):
         update_mission(mission_id, state="failed", summary=summary)
         add_agent_log(mission_id, "error", summary)
 
+def _start_voice_mission(text, cancel_event=None):
+    global mission_id_seq, mission_stop_event, running
+    if not isinstance(text, str) or not text.strip() or (cancel_event and cancel_event.is_set()):
+        return
+    with agent_lock:
+        if cancel_event and cancel_event.is_set():
+            return
+        if mission_state["state"] == "running":
+            stop_robot()
+        else:
+            worker.send("S", stop=True)
+            set_running(False)
+        mission_id_seq += 1
+        mission_id = mission_id_seq
+        mission_stop_event = threading.Event()
+        cancel_event = mission_stop_event
+        mission_state.update(mission_id=mission_id, state="running", summary="", tool_calls=0)
+    thread = threading.Thread(
+        target=run_mission, args=(mission_id, text.strip(), cancel_event), daemon=True
+    )
+    thread.start()
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args): pass
     def respond(self, data, status=200, content_type="application/json; charset=utf-8"):
@@ -904,6 +997,8 @@ class Handler(BaseHTTPRequestHandler):
                     state = {"connected": connected, "running": running, "fake": fake_mode,
                              "version": version, "speed": speed, "autoclear": autoclear,
                              "voiceActive": voice_active, "voiceError": voice_error,
+                             "listening": voice_active and not voice_paused,
+                             "lastHeard": voice_last_heard,
                              "port": active_port}
                 self.respond(state)
             elif path.path == "/api/ports":
@@ -948,6 +1043,11 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/upload": upload(); running = False; data = {"ok":True}
             elif path == "/api/voice/start": start_voice(); data = {"ok":True}
             elif path == "/api/voice/stop": stop_voice(); data = {"ok":True}
+            elif path == "/api/voice/pause":
+                paused = payload.get("paused")
+                if type(paused) is not bool: raise ValueError("paused muss true oder false sein.")
+                set_voice_paused(paused)
+                data = {"ok":True,"paused":paused}
             elif path == "/api/head":
                 deg = payload.get("deg")
                 set_head_angle(deg)
