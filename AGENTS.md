@@ -46,6 +46,14 @@ daraus fertige Prompts für die Rollen Firmware, Backend und Website. **Ändert 
 Datei, committet nichts, wechselt keinen Branch.** Arbeitet auf dem aktuellen `main`
 (vorher `git pull`, nur lesend).
 
+0. **Daten selbst holen**, bevor du fragst:
+   - `logs/latest.log` lesen (vom Backend geschrieben: jeder gesendete Befehl `TX`, jede
+     empfangene Zeile `RX`, HTTP-Aufrufe, Fehler, Testergebnisse der Website `CLIENT`).
+     Ältere Sitzungen liegen daneben als `logs/session-*.log`.
+   - Läuft der Server: `GET http://127.0.0.1:8765/api/status` und `/api/logs?after=0` abfragen.
+   - Was der Mensch dir schickt (kopierter Seitentext, Screenshots, Beobachtungen am Roboter),
+     ist Ergänzung – gleiche es mit dem Log ab.
+   - Fehlt `logs/latest.log`, sag das und arbeite mit dem, was da ist.
 1. Log Zeile für Zeile gegen `docs/protocol.md` und `docs/api.md` halten und den Weg eines
    Befehls verfolgen: Website → Backend (Serial-Worker) → Firmware → Antwort zurück.
 2. Im Code nachweisen, nicht raten: zu jedem Fehler Symptom (welche Log-Zeile / welcher Test),

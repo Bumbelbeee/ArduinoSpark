@@ -33,6 +33,20 @@ Alle Antworten JSON. Fehler: `{"error": "<text>"}` mit Status
 Limits (im Backend erzwingen, Antwort `400`): `cm` −30 … 30, `deg` −180 … 180,
 Scan-Winkel −80 … 80, `step` 5 … 40.
 
+## Diagnose (neu)
+
+| Methode | Pfad | Body | Antwort |
+| --- | --- | --- | --- |
+| POST | `/api/client-log` | `{"source": "hwtest", "text": "4. Scan-Richtung: FEHLER – closest.angle=-40"}` | `{"ok": true}` |
+
+Das Backend schreibt alles, was zur Fehlersuche nötig ist, nach `logs/latest.log`
+(beim Start wird die vorige Datei zu `logs/session-<datum>-<zeit>.log` umbenannt).
+Eine Zeile pro Ereignis: `HH:MM:SS.mmm <ART> <text>` mit `ART` aus
+`TX` (an Sparki gesendet), `RX` (von Sparki empfangen, vollständige Zeile),
+`HTTP` (Methode, Pfad, Body, Statuscode), `ERR` (Ausnahmen, Timeouts),
+`CLIENT` (von der Website über `/api/client-log`), `INFO` (Start, Modus, Version, Port).
+`logs/` ist nicht im Repo.
+
 ## Mission / Agent (neu)
 
 | Methode | Pfad | Body | Antwort |

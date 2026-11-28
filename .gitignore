@@ -17,3 +17,6 @@ Desktop.ini
 # Geheimnisse (z. B. OpenAI-API-Key fürs Agent-Backend)
 .env
 *.key
+
+# Diagnose-Logs des Backends
+logs/
