@@ -88,6 +88,33 @@ die Firmware braucht dafür nichts Neues. `/api/stop` bricht beide ab.
 
 Agent-Tools dazu: `follow_line(on)`, `set_speed(percent)`, `head(deg)`, `autoclear(on)`, `spin()`, `hello()`.
 
+## Freies Zuhören und Sprechen
+
+**Ablauf:** Die Sprachsteuerung (Vosk, offline) hört dauerhaft auf
+1. die kurzen Befehle aus dem Abschnitt oben (stop, continue, turn, hello, slower, faster) und
+2. das **Weckwort** „hey sparky“ (auch nur „sparky“).
+
+Nach dem Weckwort: `BEEP 1200 80`, `LCD FACE SURPRISED`, Status `listening: "recording"`. Das Backend
+nimmt auf, bis 1,2 s Stille oder max. 8 s, und schickt die Aufnahme (WAV, 16 kHz mono) an die OpenAI-
+Transkription (Modell aus `OPENAI_TRANSCRIBE_MODEL`, Standard `whisper-1`; Sprache automatisch, Deutsch
+und Englisch). Folgt das Weckwort direkt im selben Satz („hey sparky find the cup“), wird der Rest
+dieses Satzes zusätzlich als Fallback genommen, falls die Transkription fehlschlägt.
+Der erkannte Text startet eine **Mission** wie `POST /api/mission` (läuft schon eine: erst stoppen).
+Leerer Text → `LCD TEXT ?` und zurück zu `listening: "wake"`.
+`stop`/`halt` wirkt immer sofort, auch während Aufnahme oder Mission.
+
+| Methode | Pfad | Body | Antwort |
+| --- | --- | --- | --- |
+| POST | `/api/voice/pause` | `{"paused": true}` | `{"ok": true}` – Website meldet, dass sie gerade spricht; solange keine Erkennung (gegen Selbst-Hören) |
+
+`/api/status` zusätzlich: `"listening": "off" | "wake" | "recording" | "transcribing" | "paused"`,
+`"lastHeard": "<zuletzt transkribierter Text>"`.
+
+**Sprechen:** Agent-Tool `say(text)` – kurzer Satz (max. 200 Zeichen) an den Nutzer, in der Sprache
+der Mission. Erscheint im Agent-Log mit `type: "say"`; die Website liest jeden `say`-Eintrag und die
+`done`-Zusammenfassung mit der Sprachausgabe des Browsers vor. Das Backend schreibt dazu `LCD TEXT`
+(gekürzt) und ein passendes Gesicht.
+
 ## Diagnose (neu)
 
 | Methode | Pfad | Body | Antwort |
