@@ -1,7 +1,7 @@
 @echo off
 setlocal
 set "SPARKI_DIR=C:\Program Files (x86)\SparkiDuino"
-set "TOOLCHAIN=C:\Users\mayer\Documents\Codex\2026-11-28\can\work\avr-toolchain\avr"
+set "TOOLCHAIN=%SPARKI_DIR%\hardware\tools\avr"
 set "ROOT=%~dp0"
 set "SKETCH_DIR=%ROOT%firmware\Sparki_Linienfolger\"
 if not exist "%ROOT%build" mkdir "%ROOT%build"

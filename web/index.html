@@ -1,22 +1,57 @@
-﻿<!doctype html>
-<html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sparki Steuerung</title>
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sparki Steuerung</title>
 <style>
-:root{color-scheme:dark;font:16px system-ui;background:#10151b;color:#eef3f8}body{max-width:900px;margin:36px auto;padding:0 18px}h1{margin-bottom:6px}.muted{color:#9eacba}.card{background:#19222c;border:1px solid #2d3a47;border-radius:14px;padding:18px;margin:16px 0}.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}button,select{background:#263544;color:#fff;border:1px solid #45586a;border-radius:9px;padding:10px 16px;font-size:15px}button:hover{background:#34495c}button:disabled{opacity:.45}#logs{height:360px;overflow:auto;background:#080c10;padding:12px;border-radius:8px;font:13px ui-monospace,monospace;white-space:pre-wrap}.status{font-weight:700;color:#72e0a1}#message{color:#ffd27a}
-</style></head><body><h1>🤖 Sparki Steuerung</h1><div class="muted">Linienfolger steuern, Sensordaten ansehen und Sketch hochladen.</div>
-<section class="card"><div class="row"><label for="port">Port</label><select id="port"><option>COM7</option></select><button id="connect">Verbinden</button><span id="status" class="status">Getrennt</span></div><p id="message"></p></section>
-<section class="card"><div class="row"><button id="start" disabled>▶ Start</button><button id="stop" disabled>■ Stopp</button><button id="upload">⬆ Sketch kompilieren &amp; hochladen</button></div><p class="muted">Beim Upload wird der Roboter neu gestartet. Danach verbindet sich die Seite wieder.</p></section>
-<section class="card"><div class="row"><strong>Live-Logs</strong><button id="clear">Leeren</button></div><pre id="logs"></pre></section>
+:root{color-scheme:dark;font:16px system-ui;background:#10151b;color:#eef3f8}
+body{max-width:900px;margin:36px auto;padding:0 18px}h1{margin-bottom:6px}
+.muted{color:#9eacba}.card{background:#19222c;border:1px solid #2d3a47;border-radius:14px;padding:18px;margin:16px 0}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}button,select{background:#263544;color:#fff;border:1px solid #45586a;border-radius:9px;padding:10px 16px;font-size:15px}
+button:hover{background:#34495c}button:disabled{opacity:.45}.status{font-weight:700;color:#72e0a1}#message{color:#ffd27a}
+#logs{height:390px;overflow:auto;background:#080c10;padding:10px;border-radius:8px;font:12px ui-monospace,Consolas,monospace}
+.log-entry{display:grid;grid-template-columns:78px 106px minmax(0,1fr);gap:9px;align-items:start;padding:6px 4px;border-bottom:1px solid #1b242c;line-height:1.45}
+.log-time{color:#7f91a2}.log-tag{font:700 10px system-ui;letter-spacing:.06em;color:#a9bfd3;background:#1b2a37;border-radius:5px;padding:3px 6px;width:max-content}
+.log-text{white-space:pre-wrap;overflow-wrap:anywhere}.log-entry.command .log-tag{color:#8de0ae;background:#183126}.log-entry.speech .log-tag{color:#b4a4ff;background:#28213d}.log-entry.error .log-tag{color:#ff9b9b;background:#3b2024}.log-entry.telemetry{grid-template-columns:78px 106px repeat(7,minmax(52px,1fr))}
+.metric{display:flex;flex-direction:column;color:#90a0ae}.metric b{color:#e1eaf2;font-weight:600}.metric small{color:#758697;font:10px system-ui}
+@media(max-width:700px){.log-entry.telemetry{grid-template-columns:68px 90px repeat(4,minmax(45px,1fr))}.log-entry{grid-template-columns:68px 90px minmax(0,1fr)}}
+</style></head>
+<body>
+<h1>🤖 Sparki Steuerung</h1><div class="muted">Linienfolger steuern, Sensordaten ansehen und Sketch hochladen.</div>
+<section class="card"><div class="row"><label for="port">Port</label><select id="port"><option>COM8</option></select><button id="connect">Verbinden</button><span id="status" class="status">Getrennt</span></div><p id="message"></p></section>
+<section class="card"><div class="row"><button id="start" disabled>▶ Start</button><button id="stop" disabled>■ Stopp</button><button id="voice" disabled>🎙 Sprachsteuerung starten</button><button id="upload">⬆ Sketch kompilieren &amp; hochladen</button></div><p class="muted">Offline English voice commands: “Stop”, “Continue”, “Turn” (360°), “Hello” (pause and head gesture), “Slower” (sets 30 %) and “Faster” (sets 100 %). The robot remains stopped after upload.</p></section>
+<section class="card"><div class="row"><strong>Live-Logs</strong><button id="clear">Leeren</button></div><div id="logs" aria-live="polite"></div></section>
 <script>
 const $=id=>document.getElementById(id);let cursor=0;
 async function api(path,method='GET',body){let r=await fetch(path,{method,headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});let j=await r.json();if(!r.ok)throw Error(j.error||'Fehler');return j}
 function message(s){$('message').textContent=s||''}
-async function status(){try{let s=await api('/api/status');$('status').textContent=s.connected?(s.running?'Verbunden · läuft':'Verbunden · gestoppt'):'Getrennt';$('start').disabled=!s.connected;$('stop').disabled=!s.connected}catch(e){message(e.message)}}
+async function status(){try{let s=await api('/api/status');$('status').textContent=s.connected?(s.greeting?'Verbunden · Hello-Geste':s.turning?'Verbunden · dreht':s.running?'Verbunden · läuft':'Verbunden · gestoppt'):'Getrennt';$('start').disabled=!s.connected;$('stop').disabled=!s.connected;$('voice').disabled=!s.connected;$('voice').textContent=s.voiceActive?'🎙 Sprachsteuerung stoppen':'🎙 Sprachsteuerung starten';if(s.voiceError)message('Sprachsteuerung: '+s.voiceError)}catch(e){message(e.message)}}
+function addLog(text){
+  const row=document.createElement('div');row.className='log-entry';
+  const time=document.createElement('time');time.className='log-time';time.textContent=new Date().toLocaleTimeString('de-DE');row.append(time);
+  const tag=document.createElement('span');tag.className='log-tag';const body=document.createElement('span');body.className='log-text';
+  if(/^L:\s*-?\d+\s+M:/.test(text)){
+    row.classList.add('telemetry');tag.textContent='SENSOREN';
+    for(const match of text.matchAll(/(?:^|\s)(L|M|R|Fehler|Motor|Tempo|Status):([^\s]+)/g)){
+      const metric=document.createElement('span');metric.className='metric';const label=document.createElement('small');label.textContent=match[1];const value=document.createElement('b');value.textContent=match[2];metric.append(label,value);row.append(metric);
+    }
+  }else{
+    if(text.startsWith('STATUS:TEMPO:')){tag.textContent='TEMPO';row.classList.add('command')}
+    else if(text.startsWith('Voice command recognized:')||text.startsWith('Turn recognized')){tag.textContent='COMMAND';row.classList.add('command')}
+    else if(text.startsWith('Speech recognized:')||text.startsWith('Voice control active')){tag.textContent='VOICE';row.classList.add('speech')}
+    else if(/Fehler|fehlgeschlagen|nicht gefunden/i.test(text)){tag.textContent='FEHLER';row.classList.add('error')}
+    else if(text.startsWith('STATUS:')){tag.textContent='STATUS';row.classList.add('command')}
+    else tag.textContent='SYSTEM';
+    body.textContent=text;row.append(body);
+  }
+  row.prepend(tag);$('logs').append(row);
+  while($('logs').children.length>500)$('logs').firstElementChild.remove();
+}
 $('connect').onclick=async()=>{try{message('Verbinde …');await api('/api/connect','POST',{port:$('port').value});message('Verbunden.');await status()}catch(e){message(e.message)}};
 $('start').onclick=async()=>{try{await api('/api/start','POST');await status()}catch(e){message(e.message)}};
 $('stop').onclick=async()=>{try{await api('/api/stop','POST');await status()}catch(e){message(e.message)}};
-$('upload').onclick=async()=>{if(!confirm('Sketch kompilieren und auf den Sparki hochladen? Der Roboter startet danach.'))return;try{$('upload').disabled=true;message('Kompiliere und lade hoch …');await api('/api/upload','POST');message('Upload erfolgreich. Verbinde erneut …');await api('/api/connect','POST',{port:$('port').value});await status();message('Verbunden.')}catch(e){message(e.message)}finally{$('upload').disabled=false}};
-$('clear').onclick=()=>{$('logs').textContent='';cursor=0};
-async function poll(){try{let x=await api('/api/logs?after='+cursor);for(let l of x.lines){$('logs').textContent+=l.text+'\n';cursor=l.id}$('logs').scrollTop=$('logs').scrollHeight;await status()}catch{}setTimeout(poll,500)}poll();
+$('voice').onclick=async()=>{try{let s=await api('/api/status');if(s.voiceActive)await api('/api/voice/stop','POST');else await api('/api/voice/start','POST');message(s.voiceActive?'Sprachsteuerung beendet.':'Sprachsteuerung wird gestartet …');await status()}catch(e){message(e.message)}};
+$('upload').onclick=async()=>{if(!confirm('Sketch kompilieren und auf den Sparki hochladen? Der Roboter bleibt danach zunächst gestoppt.'))return;try{$('upload').disabled=true;message('Kompiliere und lade hoch …');await api('/api/upload','POST');message('Upload erfolgreich. Verbinde erneut …');await api('/api/connect','POST',{port:$('port').value});await status();message('Verbunden.')}catch(e){message(e.message)}finally{$('upload').disabled=false}};
+$('clear').onclick=()=>$('logs').replaceChildren();
+async function poll(){try{let x=await api('/api/logs?after='+cursor);for(let l of x.lines){addLog(l.text);cursor=l.id}$('logs').scrollTop=$('logs').scrollHeight;await status()}catch{}setTimeout(poll,500)}poll();
 </script></body></html>
-
-
