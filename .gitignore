@@ -1,0 +1,19 @@
+# Kompilierte Firmware und Arduino-Build-Artefakte (kompilieren.cmd erzeugt sie neu)
+build/
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.pyc
+
+# Editor / Betriebssystem
+.vscode/
+.idea/
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# Geheimnisse (z. B. OpenAI-API-Key fürs Agent-Backend)
+.env
+*.key
