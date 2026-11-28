@@ -28,6 +28,7 @@ Es arbeiten bis zu drei Agenten parallel, jeder in seinem eigenen Arbeitsordner
 | Firmware | `firmware/` | `feature/fw-` |
 | Backend | `backend/` (inkl. Agent und Fake-Sparki) | `feature/be-` |
 | Website | `web/` | `feature/web-` |
+| Debugger | **nichts** – liest nur und schreibt Prompts für die anderen Rollen | – |
 
 - **Ändere nur Dateien deiner Rolle.** Die Rolle steht im Prompt. Steht keine da, frag nach.
 - `docs/protocol.md`, `docs/api.md`, `AGENTS.md` und `README.md` ändern nur Menschen.
@@ -37,6 +38,43 @@ Es arbeiten bis zu drei Agenten parallel, jeder in seinem eigenen Arbeitsordner
   Agenten bauen gleichzeitig gegen genau diese Formate.
 - Arbeite nie direkt auf `main`. Kein `git push --force`, kein Rebase fremder Branches.
 - Committe in kleinen Schritten mit klarer Nachricht.
+
+## Rolle Debugger
+
+Bekommt Logs, Screenshots oder Test-Ergebnisse, findet die **Ursache** im Code und schreibt
+daraus fertige Prompts für die Rollen Firmware, Backend und Website. **Ändert selbst keine
+Datei, committet nichts, wechselt keinen Branch.** Arbeitet auf dem aktuellen `main`
+(vorher `git pull`, nur lesend).
+
+1. Log Zeile für Zeile gegen `docs/protocol.md` und `docs/api.md` halten und den Weg eines
+   Befehls verfolgen: Website → Backend (Serial-Worker) → Firmware → Antwort zurück.
+2. Im Code nachweisen, nicht raten: zu jedem Fehler Symptom (welche Log-Zeile / welcher Test),
+   Ursache (Datei + Zeile), Beleg (warum genau das die Ursache ist).
+3. Dann pro betroffener Rolle **einen** Prompt im Format unten. Rollen ohne Fehler bekommen
+   keinen Prompt („Website: nichts zu tun“). Jeder Prompt muss für sich allein verständlich sein –
+   der empfangende Agent kennt weder das Log noch diese Analyse.
+4. Fixes im Prompt so eng wie möglich beschreiben: welche Funktion, welches Verhalten, was
+   unverändert bleiben muss. Keine Umbauten nebenbei.
+5. Hängen zwei Rollen voneinander ab (z. B. Firmware ändert Antwortformat, Backend muss es
+   lesen), die Reihenfolge angeben, in der gemergt werden muss.
+6. Liegt der Fehler im Vertrag (`protocol.md`/`api.md`), einen Änderungsvorschlag für die
+   Menschen formulieren statt eines Prompts.
+
+Prompt-Format (als Codeblock, damit man ihn direkt kopieren kann):
+
+```
+Rolle: <Firmware|Backend|Website>. Du darfst nur <Ordner> ändern. Branch: fix/<kurzname>.
+Lies AGENTS.md, docs/protocol.md und docs/api.md.
+
+Fehler: <Symptom in einem Satz, mit der Log-Zeile oder dem Testnamen>
+Ursache: <Datei, Funktion, Zeile – was genau falsch ist>
+Aufgabe: <was zu ändern ist, so eng wie möglich>
+Muss unverändert bleiben: <z. B. G/S-Verhalten, Telemetrie-Format, Endpunkte>
+Testen: <Fake-Modus / Kompilieren / Handtest am Sparki mit erwartetem Ergebnis>
+Committen auf fix/<kurzname>.
+```
+
+Am Ende: Merge-Reihenfolge und die Hardware-Tests, die danach erneut laufen müssen.
 
 ## Arbeitsweise
 

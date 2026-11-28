@@ -159,6 +159,9 @@ def upload():
     result = subprocess.run([str(AVR / "bin" / "avrdude.exe"), f"-C{AVR / 'etc' / 'avrdude.conf'}", "-q", "-q", "-patmega32u4", "-cavr109", f"-P{boot_port}", "-b57600", "-D", f"-Uflash:w:{HEX}:i"], cwd=ROOT, text=True, capture_output=True, timeout=45)
     if result.returncode: raise RuntimeError("Upload fehlgeschlagen:\n" + (result.stdout + result.stderr)[-2500:])
     add_log("Upload erfolgreich auf " + boot_port)
+    deadline = time.time() + 10
+    while time.time() < deadline and not any(p.device == "COM7" for p in list_ports.comports()): time.sleep(.2)
+    time.sleep(1.5)
 
 def parse_scan(answer):
     pairs = re.findall(r"(-?\d+):(-?\d+)", answer)
