@@ -284,22 +284,20 @@ def _perform_gesture(kind, cancel_event):
     if cancel_event.is_set(): raise MissionStopped("Geste durch Stopp abgebrochen.")
     worker.send("S", stop=True)
     set_running(False)
-    try:
-        if kind == "spin":
-            worker.send("TURN 180", cancel_event=cancel_event)
-            worker.send("TURN 180", cancel_event=cancel_event)
-        elif kind == "hello":
-            _wait_for_gesture(cancel_event, 2.0)
-            for deg in (-30, 30, -30, 30):
-                worker.send(f"HEAD {deg}", cancel_event=cancel_event)
-                _wait_for_gesture(cancel_event, 0.35)
-            worker.send("HEAD 0", cancel_event=cancel_event)
-        else:
-            raise ValueError("Unbekannte Geste.")
-    finally:
-        if resume_line_following and not cancel_event.is_set():
-            worker.send("G", cancel_event=cancel_event)
-            set_running(True)
+    if kind == "spin":
+        worker.send("TURN 180", cancel_event=cancel_event)
+        worker.send("TURN 180", cancel_event=cancel_event)
+    elif kind == "hello":
+        _wait_for_gesture(cancel_event, 2.0)
+        for deg in (-30, 30, -30, 30):
+            worker.send(f"HEAD {deg}", cancel_event=cancel_event)
+            _wait_for_gesture(cancel_event, 0.35)
+        worker.send("HEAD 0", cancel_event=cancel_event)
+    else:
+        raise ValueError("Unbekannte Geste.")
+    if resume_line_following and not cancel_event.is_set():
+        worker.send("G", cancel_event=cancel_event)
+        set_running(True)
 
 def _release_gesture(cancel_event):
     global gesture_busy, gesture_stop_event, gesture_thread
@@ -345,6 +343,34 @@ def run_agent_gesture(kind, mission_cancel_event):
     finally:
         _release_gesture(mission_cancel_event)
 
+def run_http_gesture(kind):
+    global gesture_busy, gesture_stop_event
+    with lock:
+        connected = bool(port_obj and getattr(port_obj, "is_open", True))
+    if not connected: raise RuntimeError("Bitte zuerst mit dem Sparki verbinden.")
+    with gesture_lock:
+        if gesture_busy: raise MissionConflict("Eine Geste läuft bereits.")
+        cancel_event = threading.Event()
+        gesture_busy = True
+        gesture_stop_event = cancel_event
+    try:
+        _perform_gesture(kind, cancel_event)
+    except RobotError as exc:
+        reason = str(exc)
+        add_log(f"Geste {kind} fehlgeschlagen: {reason}", "ERR")
+        if not cancel_event.is_set():
+            try:
+                worker.send("BEEP 300 300")
+                printable_reason = "".join(char for char in reason if 32 <= ord(char) <= 126)
+                worker.send("LCD TEXT " + ("Abgebrochen: " + (printable_reason or "ROBOT")[:17]))
+            except Exception as feedback_error:
+                add_log(f"Gesten-Fehlerrückmeldung fehlgeschlagen: {feedback_error}", "ERR")
+        raise
+    except MissionStopped as exc:
+        raise RobotError("STOPPED") from exc
+    finally:
+        _release_gesture(cancel_event)
+
 def cancel_gesture():
     with gesture_lock:
         if gesture_stop_event:
@@ -364,6 +390,9 @@ def _voice_failed(message):
 
 def _voice_recognized(text):
     add_log("VOICE " + text, "INFO")
+
+def _voice_info(text):
+    add_log(text, "INFO")
 
 def _handle_voice_command(command, text):
     with agent_lock:
@@ -403,7 +432,7 @@ def start_voice():
         if voice_listener is None:
             voice_listener = VoiceListener(
                 VOICE_MODEL, _handle_voice_command, _voice_failed,
-                _voice_state_changed, _voice_recognized,
+                _voice_state_changed, _voice_recognized, _voice_info,
             )
         listener = voice_listener
     listener.start()
@@ -504,7 +533,7 @@ def connect_port(name=None):
 
 def upload():
     global port_obj
-    if fake_mode: raise RuntimeError("Upload ist im Fake-Modus nicht verfügbar.")
+    if fake_mode: raise ValueError("Upload ist im Fake-Modus nicht verfügbar.")
     with lock:
         if not port_obj or not getattr(port_obj, "is_open", False):
             raise RuntimeError("Bitte zuerst mit dem Sparki verbinden.")
@@ -932,9 +961,9 @@ class Handler(BaseHTTPRequestHandler):
                 set_autoclear(on)
                 data = {"ok":True,"on":on}
             elif path == "/api/spin":
-                start_gesture("spin"); data = {"ok":True}
+                run_http_gesture("spin"); data = {"ok":True}
             elif path == "/api/hello":
-                start_gesture("hello"); data = {"ok":True}
+                run_http_gesture("hello"); data = {"ok":True}
             elif path == "/api/mission":
                 if not isinstance(payload, dict): raise ValueError("JSON-Objekt erwartet.")
                 text = payload.get("text")
@@ -1014,7 +1043,7 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as exc: self.fail(exc)
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(); parser.add_argument("--fake", action="store_true"); parser.add_argument("--host", default="127.0.0.1"); args = parser.parse_args()
+    parser = argparse.ArgumentParser(); parser.add_argument("--fake", action="store_true"); parser.add_argument("--host", default="127.0.0.1"); parser.add_argument("--port", type=int, default=8765); args = parser.parse_args()
     fake_mode = args.fake
     try:
         commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, capture_output=True, text=True, timeout=3)
@@ -1022,11 +1051,12 @@ if __name__ == "__main__":
     except Exception:
         version = "unbekannt"
     try:
-        stop_old_instances(8765)
+        stop_old_instances(args.port)
         start_log_session()
-        write_log("INFO", f"Start Modus={'Fake' if fake_mode else 'echt'} Version={version} Port={args.host}:8765")
-        server = SparkiHTTPServer((args.host, 8765), Handler)
-        print(f"Sparki-Steuerung: http://{args.host}:8765 | Modus: {'Fake' if fake_mode else 'echt'} | Version: {version}", flush=True)
+        server = SparkiHTTPServer((args.host, args.port), Handler)
+        server_port = server.server_address[1]
+        write_log("INFO", f"Start Modus={'Fake' if fake_mode else 'echt'} Version={version} Port={args.host}:{server_port}")
+        print(f"Sparki-Steuerung: http://{args.host}:{server_port} | Modus: {'Fake' if fake_mode else 'echt'} | Version: {version}", flush=True)
         server.serve_forever()
     except (OSError, RuntimeError) as exc:
         write_log("ERR", f"Start fehlgeschlagen: {exc}")
