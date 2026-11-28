@@ -15,7 +15,7 @@ const long BEWEGUNGSABSCHNITT_SCHRITTE = 130;
 const unsigned long SENSORPRUEFUNG_MS = 20;
 const unsigned long HINDERNISPRUEFUNG_MS = 100;
 const unsigned long GREIFERFAHRT_MS = 1000;
-const int AUTOCLEAR_ABSTAND_CM = 8;
+const int AUTOCLEAR_ABSTAND_CM = 6;
 const byte AUTOCLEAR_NOETIGE_TREFFER = 2;
 const unsigned long LED_BLINK_MS = 250;
 
@@ -267,6 +267,26 @@ bool greiferFahren(bool oeffnen, bool antwortSenden) {
   }
 }
 
+bool greiferFahrenMitAbbruch(bool oeffnen, float wegCm) {
+  bewegungLaeuft = true;
+  bewegungFaehrt = false;
+  bewegungAbgebrochen = false;
+  if (oeffnen) sparki.gripperOpen(wegCm);
+  else sparki.gripperClose(wegCm);
+
+  while (sparki.areMotorsRunning()) {
+    leseBefehle();
+    if (bewegungAbgebrochen) break;
+    if (millis() - letzteAusgabe >= 1000) sendeBewegungsTelemetrie();
+    delay(1);
+  }
+
+  if (bewegungAbgebrochen) sparki.gripperStop();
+  bewegungLaeuft = false;
+  if (!bewegungAbgebrochen) greiferOffen = oeffnen;
+  return !bewegungAbgebrochen;
+}
+
 bool fahreZeitSchrittweise(int linksRichtung, int rechtsRichtung, unsigned long dauer) {
   bewegungsFehler = 0;
   bewegungAbgebrochen = false;
@@ -308,12 +328,16 @@ void raeumeHindernis() {
   Serial.println(F("STATUS:HINDERNIS"));
 
   bewegungsFehler = 0;
-  bool erfolgreich = autoclearKannWeiter() && greiferFahren(true, false);
+  bool erfolgreich = autoclearKannWeiter();
+  int abstand = erfolgreich ? sparki.ping() : -1;
+  float vorfahrtCm = abstand < 0 ? 5.5 : abstand + 1;
+  if (vorfahrtCm > 8.0) vorfahrtCm = 8.0;
+  if (erfolgreich) erfolgreich = greiferFahrenMitAbbruch(true, 7.0);
   if (erfolgreich && autoclearKannWeiter()) {
-    long schritte = (long)(STEPS_PER_CM * 5);
+    long schritte = (long)(STEPS_PER_CM * vorfahrtCm);
     erfolgreich = bewegeSchrittweise(schritte, DIR_CCW, DIR_CW, true);
   }
-  if (erfolgreich && autoclearKannWeiter()) erfolgreich = greiferFahren(false, false);
+  if (erfolgreich && autoclearKannWeiter()) erfolgreich = greiferFahrenMitAbbruch(false, 2.0);
   if (erfolgreich && autoclearKannWeiter()) {
     long schritte = (long)(STEPS_PER_DEGREE * 90);
     erfolgreich = bewegeSchrittweise(schritte, DIR_CW, DIR_CW, false);
@@ -321,7 +345,7 @@ void raeumeHindernis() {
   if (erfolgreich && autoclearKannWeiter()) {
     erfolgreich = fahreZeitSchrittweise(DIR_CCW, DIR_CW, 1000);
   }
-  if (erfolgreich && autoclearKannWeiter()) erfolgreich = greiferFahren(true, false);
+  if (erfolgreich && autoclearKannWeiter()) erfolgreich = greiferFahrenMitAbbruch(true, 2.0);
   if (erfolgreich && autoclearKannWeiter()) {
     erfolgreich = fahreZeitSchrittweise(DIR_CW, DIR_CCW, 1000);
   }
