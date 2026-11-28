@@ -1,6 +1,7 @@
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 from pathlib import Path
+from datetime import datetime
 from queue import Queue, Empty
 import argparse, json, subprocess, threading, time, re
 import os, socket, sys
@@ -16,8 +17,11 @@ ROOT = Path(__file__).resolve().parent.parent
 SPARKI = Path(r"C:\Program Files (x86)\SparkiDuino")
 AVR = SPARKI / "hardware" / "tools" / "avr"
 HEX = ROOT / "build" / "Sparki_Linienfolger.ino.hex"
+LOG_DIR = ROOT / "logs"
+LOG_FILE = LOG_DIR / "latest.log"
 BAUD = 9600
 lock = threading.RLock()
+log_file_lock = threading.Lock()
 lines, seq, running = [], 0, False
 fake_mode = False
 version = "unbekannt"
@@ -25,10 +29,34 @@ port_obj = None
 commands = Queue()
 urgent = Queue()
 
-def add_log(text):
+def write_log(kind, text):
+    line_text = str(text).replace("\r", " ").replace("\n", " ").replace("\0", " ").strip()
+    timestamp = datetime.now().strftime("%H:%M:%S.%f")[:-3]
+    with log_file_lock:
+        try:
+            LOG_DIR.mkdir(parents=True, exist_ok=True)
+            with LOG_FILE.open("a", encoding="utf-8", newline="\n") as log_file:
+                log_file.write(f"{timestamp} {kind} {line_text}\n")
+        except OSError as exc:
+            print(f"{timestamp} ERR Logdatei konnte nicht geschrieben werden: {exc}", file=sys.stderr, flush=True)
+
+def start_log_session():
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    with log_file_lock:
+        if LOG_FILE.exists():
+            stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+            rotated = LOG_DIR / f"session-{stamp}.log"
+            suffix = 1
+            while rotated.exists():
+                rotated = LOG_DIR / f"session-{stamp}-{suffix:02}.log"
+                suffix += 1
+            LOG_FILE.replace(rotated)
+
+def add_log(text, kind="INFO"):
     global seq
     with lock:
         seq += 1; lines.append({"id": seq, "text": text}); del lines[:-500]
+    write_log(kind, text)
 
 class SerialWorker:
     def __init__(self):
@@ -45,6 +73,7 @@ class SerialWorker:
             if not p or not getattr(p, "is_open", True):
                 result.append(RuntimeError("Bitte zuerst mit dem Sparki verbinden.")); event.set(); continue
             try:
+                write_log("TX", command)
                 p.write((command + "\n").encode("ascii"))
                 deadline = time.monotonic() + (15 if command.startswith("SCAN ") else 5)
                 answer = None
@@ -54,11 +83,14 @@ class SerialWorker:
                         except Empty: stop_item = None
                         if stop_item:
                             stop_command, stop_event, stop_result = stop_item
+                            write_log("TX", stop_command)
                             p.write(b"S\n")
                             stop_result.append("STATUS:GESTOPPT"); stop_event.set()
                     raw = p.readline()
                     if not raw: continue
-                    text = raw.decode("utf-8", errors="replace").strip()
+                    raw_text = raw.decode("utf-8", errors="replace").rstrip("\r\n")
+                    write_log("RX", raw_text)
+                    text = raw_text.strip()
                     if text.startswith("STATUS:") or text.startswith("L:"):
                         if command in ("G", "S") and text.startswith("STATUS:"):
                             answer = text; break
@@ -173,9 +205,12 @@ def parse_scan(answer):
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args): pass
     def respond(self, data, status=200, content_type="application/json; charset=utf-8"):
+        request_body = getattr(self, "request_body", "-") or "-"
+        write_log("HTTP", f"{self.command} {self.path} body={request_body} status={status}")
         body = data if isinstance(data, bytes) else json.dumps(data, ensure_ascii=False).encode("utf-8")
         self.send_response(status); self.send_header("Content-Type", content_type); self.send_header("Cache-Control", "no-store"); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
     def fail(self, exc):
+        write_log("ERR", f"{self.command} {self.path}: {exc}")
         if isinstance(exc, RobotError): self.respond({"error": str(exc)}, 409)
         elif isinstance(exc, ValueError): self.respond({"error": str(exc)}, 400)
         elif isinstance(exc, RuntimeError) and "zuerst" in str(exc): self.respond({"error": str(exc)}, 503)
@@ -202,12 +237,20 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         global running
         try:
-            n = int(self.headers.get("Content-Length", "0")); payload = json.loads(self.rfile.read(n) or b"{}")
+            n = int(self.headers.get("Content-Length", "0")); raw_body = self.rfile.read(n)
+            self.request_body = raw_body.decode("utf-8", errors="replace") if raw_body else "-"
+            payload = json.loads(raw_body or b"{}")
             path = urlparse(self.path).path
             if path == "/api/connect": connect_port(payload.get("port", "COM7")); data = {"ok":True}
             elif path == "/api/start": worker.send("G"); running = True; data = {"ok":True}
             elif path == "/api/stop": worker.send("S", stop=True); running = False; data = {"ok":True}
             elif path == "/api/upload": upload(); running = False; data = {"ok":True}
+            elif path == "/api/client-log":
+                if not isinstance(payload, dict): raise ValueError("JSON-Objekt erwartet.")
+                source, text = payload.get("source"), payload.get("text")
+                if not isinstance(source, str) or not source.strip(): raise ValueError("source muss ein nicht leerer Text sein.")
+                if not isinstance(text, str) or not text.strip(): raise ValueError("text muss ein nicht leerer Text sein.")
+                add_log(source.strip() + ": " + text.strip(), "CLIENT"); data = {"ok":True}
             elif path == "/api/scan":
                 a,b,s = payload.get("from"),payload.get("to"),payload.get("step")
                 if any(type(v) is not int for v in (a,b,s)) or not (-80<=a<=80 and -80<=b<=80 and 5<=s<=40): raise ValueError("Ungültiger Scan-Bereich oder Schritt.")
@@ -235,9 +278,12 @@ if __name__ == "__main__":
         version = "unbekannt"
     try:
         stop_old_instances(8765)
+        start_log_session()
+        write_log("INFO", f"Start Modus={'Fake' if fake_mode else 'echt'} Version={version} Port={args.host}:8765")
         server = SparkiHTTPServer((args.host, 8765), Handler)
         print(f"Sparki-Steuerung: http://{args.host}:8765 | Modus: {'Fake' if fake_mode else 'echt'} | Version: {version}", flush=True)
         server.serve_forever()
     except (OSError, RuntimeError) as exc:
+        write_log("ERR", f"Start fehlgeschlagen: {exc}")
         print(f"Start fehlgeschlagen: {exc}", file=sys.stderr, flush=True)
         sys.exit(1)
