@@ -1,6 +1,5 @@
 """Protocol-compatible, small table-top Sparki simulator."""
 import math
-import queue
 import threading
 import time
 
@@ -12,7 +11,8 @@ class FakeSparki:
         self.obstacle = None  # optional (x, y, radius)
         self.line = False
         self.grip_open = True
-        self._incoming = queue.Queue()
+        self._incoming = bytearray()
+        self._incoming_condition = threading.Condition()
         self._lock = threading.RLock()
         self._stop = threading.Event()
         threading.Thread(target=self._telemetry_loop, daemon=True).start()
@@ -22,16 +22,40 @@ class FakeSparki:
         threading.Thread(target=self._execute, args=(command,), daemon=True).start()
 
     def readline(self):
-        try:
-            return self._incoming.get(timeout=.25).encode("utf-8")
-        except queue.Empty:
-            return b""
+        deadline = time.monotonic() + .25
+        with self._incoming_condition:
+            while True:
+                end = self._incoming.find(b"\n")
+                if end >= 0:
+                    raw = bytes(self._incoming[:end + 1])
+                    del self._incoming[:end + 1]
+                    return raw
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raw = bytes(self._incoming)
+                    self._incoming.clear()
+                    return raw
+                self._incoming_condition.wait(remaining)
+
+    @property
+    def in_waiting(self):
+        with self._incoming_condition:
+            return len(self._incoming)
+
+    def read(self, size=1):
+        with self._incoming_condition:
+            size = max(0, int(size))
+            raw = bytes(self._incoming[:size])
+            del self._incoming[:size]
+            return raw
 
     def close(self):
         self._stop.set()
 
     def _emit(self, line):
-        self._incoming.put(line + "\n")
+        with self._incoming_condition:
+            self._incoming.extend((line + "\n").encode("utf-8"))
+            self._incoming_condition.notify_all()
 
     def _telemetry_loop(self):
         while not self._stop.wait(1):

@@ -2,6 +2,7 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 from pathlib import Path
 from datetime import datetime
+from collections import deque
 from queue import Queue, Empty
 import argparse, json, subprocess, threading, time, re
 import os, socket, sys, urllib.error, urllib.request
@@ -101,13 +102,65 @@ def update_mission(mission_id, **changes):
 
 class SerialWorker:
     def __init__(self):
+        self.rx_buffer = bytearray()
+        self.rx_lines = deque()
+        self.rx_port = None
         self.thread = threading.Thread(target=self.run, daemon=True); self.thread.start()
+
+    def _next_line(self, p):
+        if p is not self.rx_port:
+            self.rx_buffer.clear()
+            self.rx_lines.clear()
+            self.rx_port = p
+        if not self.rx_lines:
+            if hasattr(p, "in_waiting") and hasattr(p, "read"):
+                waiting = p.in_waiting
+                raw = p.read(waiting) if waiting else b""
+            else:
+                raw = p.readline()
+            if raw:
+                self.rx_buffer.extend(raw)
+            while b"\n" in self.rx_buffer:
+                raw_line, _, rest = self.rx_buffer.partition(b"\n")
+                self.rx_buffer = bytearray(rest)
+                self.rx_lines.append(raw_line.decode("utf-8", errors="replace").rstrip("\r"))
+        return self.rx_lines.popleft() if self.rx_lines else None
+
+    def _handle_line(self, raw_text, command=None):
+        write_log("RX", raw_text)
+        text = raw_text.strip()
+        if text.startswith("STATUS:") or text.startswith("L:"):
+            if command in ("G", "S") and text.startswith("STATUS:"):
+                return text
+            add_log(text)
+            return None
+        if command and text.startswith("ERR "):
+            return text
+        if command and text.startswith("OK "):
+            expected = command.split(maxsplit=1)[0]
+            received = text[3:].split(maxsplit=1)[0]
+            if received == expected:
+                return text
+        if text:
+            add_log(text)
+        return None
+
     def run(self):
         global port_obj
         while True:
             try: item = urgent.get_nowait()
             except Empty:
-                try: item = commands.get(timeout=.1)
+                with lock: p = port_obj
+                if p and getattr(p, "is_open", True):
+                    try:
+                        raw_text = self._next_line(p)
+                    except Exception as exc:
+                        write_log("ERR", f"Serial Lesen: {exc}")
+                        raw_text = None
+                    if raw_text is not None:
+                        self._handle_line(raw_text)
+                        continue
+                try: item = commands.get(timeout=.01)
                 except Empty: continue
             command, event, result, cancel_event = item
             if command != "S" and cancel_event and cancel_event.is_set():
@@ -127,20 +180,14 @@ class SerialWorker:
                         if stop_item:
                             stop_command, stop_event, stop_result, _ = stop_item
                             write_log("TX", stop_command)
-                            p.write(b"S\n")
+                            p.write((stop_command + "\n").encode("ascii"))
                             stop_result.append("STATUS:GESTOPPT"); stop_event.set()
-                    raw = p.readline()
-                    if not raw: continue
-                    raw_text = raw.decode("utf-8", errors="replace").rstrip("\r\n")
-                    write_log("RX", raw_text)
-                    text = raw_text.strip()
-                    if text.startswith("STATUS:") or text.startswith("L:"):
-                        if command in ("G", "S") and text.startswith("STATUS:"):
-                            answer = text; break
-                        add_log(text); continue
-                    if text.startswith("OK ") or text.startswith("ERR "):
-                        answer = text; break
-                    add_log(text)
+                    raw_text = self._next_line(p)
+                    if raw_text is None:
+                        time.sleep(.01)
+                        continue
+                    answer = self._handle_line(raw_text, command)
+                    if answer is not None: break
                 if answer is None: raise TimeoutError("Timeout bei " + command)
                 result.append(answer)
             except Exception as exc:
