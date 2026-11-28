@@ -1,6 +1,9 @@
-Missing media for this repository:
-- demo.gif: short end-to-end demo of line following, mission interaction and robot response.
-- Sparki photo: a clear photo of the ArcBotics Sparki and its gripper.
-- Website screenshot: the control page, mission log and guided hardware tests.
+Medien in diesem Ordner:
+- demo.gif: Hindernis räumen von oben (2x Geschwindigkeit), oben im README eingebunden.
+- setup.jpg: Foto vom Aufbau auf dem Hackathon.
+- full-demo.mp4, obstacle-clearing-top.mp4, obstacle-clearing-side.mp4, line-following.mp4:
+  gekürzte Demo-Videos ohne Ton.
 
-The README currently links only the demo.gif placeholder. Add the media files when they are available.
+Noch offen:
+- Screenshot der Website (Steuerung, Agent-Log, Hardware-Tests).
+- Video mit Ton: "Hey Sparky" und gesprochene Antwort.

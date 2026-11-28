@@ -4,9 +4,9 @@
 
 *Built in one day by a three-person team orchestrating parallel Codex agents, with a headless compile-and-flash pipeline and no Arduino IDE.*
 
-![Demo](docs/media/demo.gif)
+![Demo: Sparki follows the line, detects a cup, pushes it aside with the gripper and continues](docs/media/demo.gif)
 
-<!-- TODO: Add docs/media/demo.gif; the demo media is not in the repository yet. -->
+*Sparki follows the line, detects a cup, pushes it aside with the gripper and continues (2× speed).*
 
 ## What it does
 
@@ -20,6 +20,19 @@
 - **Gestures:** `spin` turns 360 degrees; `hello` pauses and waves the sensor head.
 - **Safety stops:** Firmware checks table edges during movement and stops close forward motion when its obstacle condition is met. The `S` command interrupts movement; the backend also provides an urgent stop path for active missions and melodies.
 - **Web controls and hardware checks:** The HTML/JavaScript page provides manual driving, sensor controls, live logs, mission status and guided hardware tests. Motion checks ask the operator to confirm the observed movement.
+
+## Demo videos
+
+- [Full demo](docs/media/full-demo.mp4) – line following and obstacle clearing on the course (about 1.5 min).
+- [Obstacle clearing, top view](docs/media/obstacle-clearing-top.mp4) – Sparki stops at a cup on the line, moves it aside and returns to the line.
+- [Obstacle clearing, side view](docs/media/obstacle-clearing-side.mp4) – the same routine from a second angle.
+- [Line following](docs/media/line-following.mp4) – close-up of Sparki following the line.
+
+The videos are shortened and have no sound.
+
+![Hackathon setup: Sparki, the line-following course and the laptop running the control software](docs/media/setup.jpg)
+
+*Hackathon setup with the ArcBotics course.*
 
 ## Architecture
 
@@ -167,7 +180,7 @@ The names `benxlin` and `Talhaaa1905` are taken from the authors of the `ben` an
 │   ├── api.md
 │   ├── protocol.md
 │   ├── codex-plan.md
-│   └── media/LIESMICH.txt
+│   └── media/            demo.gif, setup.jpg and demo videos
 ├── kompilieren.cmd
 ├── starten.cmd
 └── AGENTS.md
