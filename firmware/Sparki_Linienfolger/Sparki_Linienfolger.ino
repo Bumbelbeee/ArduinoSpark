@@ -66,6 +66,27 @@ bool leseGanzzahl(char *text, long *wert) {
   return true;
 }
 
+bool leseDreiGanzzahlen(char *text, long *erste, long *zweite, long *dritte) {
+  char *ende;
+  while (*text == ' ' || *text == '\t') text++;
+  if (*text == '\0') return false;
+  *erste = strtol(text, &ende, 10);
+  if (ende == text) return false;
+  text = ende;
+  while (*text == ' ' || *text == '\t') text++;
+  if (*text == '\0') return false;
+  *zweite = strtol(text, &ende, 10);
+  if (ende == text) return false;
+  text = ende;
+  while (*text == ' ' || *text == '\t') text++;
+  if (*text == '\0') return false;
+  *dritte = strtol(text, &ende, 10);
+  if (ende == text) return false;
+  text = ende;
+  while (*text == ' ' || *text == '\t') text++;
+  return *text == '\0';
+}
+
 void sendeTelemetrie(int links, int mitte, int rechts, int abweichung, int linksTempo, int rechtsTempo) {
   letzteAusgabe = millis();
   Serial.print(F("L:")); Serial.print(links);
@@ -238,11 +259,10 @@ void verarbeiteZeile() {
     Serial.print(sparki.lineLeft()); Serial.print(' '); Serial.print(sparki.lineCenter()); Serial.print(' ');
     Serial.print(sparki.lineRight()); Serial.print(' '); Serial.println(sparki.edgeRight());
   } else if (!strcmp(arg, "SCAN")) {
-    char *p = werte; char *ende;
-    long von = strtol(p, &ende, 10); p = ende;
-    long bis = strtol(p, &ende, 10); p = ende;
-    long schritt = strtol(p, &ende, 10);
-    if (von < -80 || von > 80 || bis < -80 || bis > 80 || schritt < 5 || schritt > 40 || von > bis || *p == '\0') {
+    long von, bis, schritt;
+    if (!leseDreiGanzzahlen(werte, &von, &bis, &schritt) ||
+        von < -80 || von > 80 || bis < -80 || bis > 80 ||
+        schritt < 5 || schritt > 40 || von > bis) {
       Serial.println(F("ERR RANGE"));
     } else {
       Serial.print(F("OK SCAN"));
@@ -259,29 +279,29 @@ void verarbeiteZeile() {
     Serial.print(F(" dist=")); Serial.println(bewegungLaeuft ? sparki.ping_single() : sparki.ping());
   } else if (!strcmp(arg, "MOVE")) {
     long cm;
-    if (!leseGanzzahl(werte, &cm) || cm < -30 || cm > 30) {
-      Serial.println(F("ERR RANGE"));
-    } else if (programmLaeuft) {
+    if (programmLaeuft) {
       Serial.println(F("ERR BUSY"));
+    } else if (!leseGanzzahl(werte, &cm) || cm < -30 || cm > 30) {
+      Serial.println(F("ERR RANGE"));
     } else {
       bewege(cm);
     }
   } else if (!strcmp(arg, "TURN")) {
     long grad;
-    if (!leseGanzzahl(werte, &grad) || grad < -180 || grad > 180) {
-      Serial.println(F("ERR RANGE"));
-    } else if (programmLaeuft) {
+    if (programmLaeuft) {
       Serial.println(F("ERR BUSY"));
+    } else if (!leseGanzzahl(werte, &grad) || grad < -180 || grad > 180) {
+      Serial.println(F("ERR RANGE"));
     } else {
       drehe(grad);
     }
   } else if (!strcmp(arg, "GRIP")) {
     byte oeffnen = strcmp(werte, "OPEN") == 0;
     byte schliessen = strcmp(werte, "CLOSE") == 0;
-    if (!oeffnen && !schliessen) {
-      Serial.println(F("ERR RANGE"));
-    } else if (programmLaeuft) {
+    if (programmLaeuft) {
       Serial.println(F("ERR BUSY"));
+    } else if (!oeffnen && !schliessen) {
+      Serial.println(F("ERR RANGE"));
     } else {
       sparki.moveStop();
       greiferFahren(oeffnen);
@@ -296,8 +316,6 @@ void leseBefehle() {
     char zeichen = Serial.read();
     if (zeichen == '\r' || zeichen == '\n') {
       if (befehlLaenge > 0) verarbeiteZeile();
-    } else if (befehlLaenge == 0 && (zeichen == 'S' || zeichen == 's' || zeichen == 'G' || zeichen == 'g')) {
-      starteOderStoppe(zeichen);
     } else if (befehlLaenge < sizeof(befehlPuffer) - 1) {
       befehlPuffer[befehlLaenge++] = zeichen;
     } else {
