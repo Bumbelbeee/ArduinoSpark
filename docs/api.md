@@ -44,6 +44,21 @@ Limits (Antwort `400`): `hz` 100 … 5000, `ms` 10 … 2000, `text` 1 … 30 Zei
 Ersetzen der Umlaute, nur druckbares ASCII; `face` ∈ `happy`, `sad`, `surprised`, `neutral`, `thinking`.
 Agent-Tools dazu: `beep(hz, ms)`, `show_text(text)`, `show_face(face)`, `clear_display()`.
 
+### Melodie (ein Aufruf statt vieler)
+
+| Methode | Pfad | Body | Antwort |
+| --- | --- | --- | --- |
+| POST | `/api/melody` | `{"notes": [{"hz": 262, "ms": 350}, {"hz": 0, "ms": 150}, ...], "gap_ms": 40}` | `{"ok": true, "played": 27, "duration_ms": 9800}` |
+
+- Das Backend spielt die Noten selbst nacheinander ab: pro Note `BEEP <hz> <ms>` senden, dann
+  `ms + gap_ms` warten (Takt kommt vom Laptop, nicht vom Modell). `hz: 0` = Pause (nichts senden, nur warten).
+- Limits (Antwort `400`): 1 … 120 Noten, `hz` 0 oder 100 … 5000, `ms` 10 … 2000, `gap_ms` 0 … 500
+  (Standard 40), Gesamtdauer max. 60 s.
+- Antwortet erst, wenn die Melodie fertig ist. `/api/stop` bricht sie sofort ab
+  (Antwort dann `409` mit `"STOPPED"`).
+- Agent-Tool: `play_melody(notes, gap_ms)` – für jede Tonfolge mit mehr als zwei Tönen statt
+  vieler einzelner `beep`-Aufrufe.
+
 ## Diagnose (neu)
 
 | Methode | Pfad | Body | Antwort |
