@@ -36,6 +36,21 @@ mission_state = {"mission_id": None, "state": "idle", "summary": "", "tool_calls
 mission_stop_event = None
 MAX_MISSION_TOOL_CALLS = 30
 OPENAI_API_URL = "https://api.openai.com/v1/responses"
+def lade_env_datei():
+    # .env im Repo-Root einlesen (KEY=WERT, Anfuehrungszeichen optional); gesetzte Umgebungsvariablen haben Vorrang.
+    pfad = Path(__file__).resolve().parent.parent / ".env"
+    if not pfad.exists(): return
+    for zeile in pfad.read_text(encoding="utf-8-sig").splitlines():
+        zeile = zeile.strip()
+        if not zeile or zeile.startswith("#") or "=" not in zeile: continue
+        name, wert = zeile.split("=", 1)
+        name, wert = name.strip(), wert.strip()
+        if name.lower().startswith("export "): name = name[7:].strip()
+        if len(wert) >= 2 and wert[0] == wert[-1] and wert[0] in "\"'": wert = wert[1:-1]
+        if name and not os.environ.get(name): os.environ[name] = wert
+
+lade_env_datei()
+
 OPENAI_MODEL = os.environ.get("OPENAI_MODEL", "gpt-5.6-terra").strip() or "gpt-5.6-terra"
 
 class MissionStopped(Exception): pass
@@ -533,6 +548,7 @@ class Handler(BaseHTTPRequestHandler):
                     mission_stop_event = threading.Event()
                     cancel_event = mission_stop_event
                     mission_state.update(mission_id=mission_id, state="running", summary="", tool_calls=0)
+                worker.send("S", stop=True); running = False  # Linienfolgen beenden, sonst lehnt Sparki MOVE/TURN mit BUSY ab
                 thread = threading.Thread(target=run_mission, args=(mission_id, text.strip(), cancel_event), daemon=True)
                 thread.start()
                 data = {"ok":True,"mission_id":mission_id}
