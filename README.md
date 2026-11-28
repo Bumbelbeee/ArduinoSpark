@@ -1,6 +1,6 @@
 # Sparki Agent
 
-**Kurzfassung (DE):** Das Projekt entstand am 28. November 2026 an einem Tag auf einem OpenAI-Hackathon im Team Mike Mayer, Ben und Talha. Die Firmware steuert den Sparki beim Linienfolgen und übernimmt zeitkritische Sicherheitsstopps. Ein Python-Backend auf dem Laptop verbindet Weboberfläche, lokale Vosk-Sprachsteuerung und einen KI-Agenten, der Missionen mit Sensoren und Befehlen ausführt.
+**Kurzfassung (DE):** Das Projekt entstand am 28. November 2026 an einem Tag auf einem OpenAI-Hackathon im Team Mike Mayer, Ben Schneider und Talha Selim Demir. Die Firmware steuert den Sparki beim Linienfolgen und übernimmt zeitkritische Sicherheitsstopps. Ein Python-Backend auf dem Laptop verbindet Weboberfläche, lokale Vosk-Sprachsteuerung und einen KI-Agenten, der Missionen mit Sensoren und Befehlen ausführt.
 
 *Built in one day by a three-person team orchestrating parallel Codex agents, with a headless compile-and-flash pipeline and no Arduino IDE.*
 
@@ -29,10 +29,6 @@
 - [Line following](docs/media/line-following.mp4) – close-up of Sparki following the line.
 
 The videos are shortened and have no sound.
-
-![Hackathon setup: Sparki, the line-following course and the laptop running the control software](docs/media/setup.jpg)
-
-*Hackathon setup with the ArcBotics course.*
 
 ## Architecture
 
@@ -108,7 +104,7 @@ The simulator is a small tabletop model with a fixed cup, an optional obstacle a
 
 ## How we built it
 
-The project was built in one day at an OpenAI hackathon on November 28, 2026, by Mike Mayer, Ben and Talha. Most of the code was written by Codex agents working in parallel, with separate worktrees and branches for Firmware, Backend, Website, Tester and Debugger tasks; the boundaries and workflow are recorded in [AGENTS.md](AGENTS.md) and [docs/codex-plan.md](docs/codex-plan.md).
+The project was built in one day at an OpenAI hackathon on November 28, 2026, by Mike Mayer, Ben Schneider and Talha Selim Demir. Most of the code was written by Codex agents working in parallel, with separate worktrees and branches for Firmware, Backend, Website, Tester and Debugger tasks; the boundaries and workflow are recorded in [AGENTS.md](AGENTS.md) and [docs/codex-plan.md](docs/codex-plan.md).
 
 The team defined the architecture and interface contracts, split work into reviewable tasks, tested the robot hardware, investigated failures and integrated the branches. A protocol-compatible simulated Sparki supports software work without hardware. The website includes guided hardware tests, and `logs/latest.log` records serial, HTTP, client and error events for diagnosis.
 
@@ -149,11 +145,9 @@ This is the intended review loop: an agent changes and compiles firmware, a test
 
 ## Team and contributions
 
-- **Mike Mayer** ([Bumbelbeee](https://github.com/Bumbelbeee)): project platform, agent workflow, integration and the AI mission/tool loop.
-- **Ben** (Git author `benxlin`): Vosk voice control and robot feedback, including voice-triggered gestures and speed commands.
-- **Talha** (Git author `Talhaaa1905`): line-loss search and the initial ultrasonic obstacle detection and gripper-clearing routine.
-
-The names `benxlin` and `Talhaaa1905` are taken from the authors of the `ben` and `talha` branches in the repository history.
+- **Mike Mayer** ([GitHub](https://github.com/Bumbelbeee)): project platform, agent workflow, integration and the AI mission/tool loop.
+- **Ben Schneider** ([GitHub](https://github.com/benxlin) · [LinkedIn](https://www.linkedin.com/in/benschneiderr/)): Vosk voice control and robot feedback, including voice-triggered gestures and speed commands.
+- **Talha Selim Demir** ([GitHub](https://github.com/Talhaaa1905) · [LinkedIn](https://www.linkedin.com/in/talha-selim-demir-73b650416/)): line-loss search and the initial ultrasonic obstacle detection and gripper-clearing routine.
 
 ## Limitations and next steps
 
@@ -180,7 +174,7 @@ The names `benxlin` and `Talhaaa1905` are taken from the authors of the `ben` an
 │   ├── api.md
 │   ├── protocol.md
 │   ├── codex-plan.md
-│   └── media/            demo.gif, setup.jpg and demo videos
+│   └── media/            demo.gif and demo videos
 ├── kompilieren.cmd
 ├── starten.cmd
 └── AGENTS.md
