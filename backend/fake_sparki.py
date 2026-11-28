@@ -97,6 +97,25 @@ class FakeSparki:
                     self._emit("OK SCAN " + " ".join(f"{a}:{d}" for a,d in vals))
                 elif op == "LIGHT": self._emit("OK LIGHT 512 780 430")
                 elif op == "EDGE": self._emit("OK EDGE 900 850 300 870 910")
+                elif op == "BEEP":
+                    if len(bits) != 3: self._emit("ERR RANGE"); return
+                    hz, ms = map(int, bits[1:])
+                    if not (100 <= hz <= 5000 and 10 <= ms <= 2000): self._emit("ERR RANGE"); return
+                    self._emit(f"OK BEEP {hz} {ms}")
+                elif op == "LCD":
+                    if command.startswith("LCD TEXT "):
+                        text = command[len("LCD TEXT "):]
+                        if not 1 <= len(text) <= 30 or any(not 32 <= ord(char) <= 126 for char in text):
+                            self._emit("ERR RANGE"); return
+                        self._emit("OK LCD TEXT")
+                    elif len(bits) == 2 and bits[1].upper() == "CLEAR":
+                        self._emit("OK LCD CLEAR")
+                    elif len(bits) == 3 and bits[1].upper() == "FACE":
+                        face = bits[2].upper()
+                        if face not in ("HAPPY", "SAD", "SURPRISED", "NEUTRAL", "THINKING"):
+                            self._emit("ERR UNKNOWN"); return
+                        self._emit("OK LCD FACE " + face)
+                    else: self._emit("ERR UNKNOWN")
                 elif op in ("MOVE", "TURN"):
                     if len(bits) != 2: self._emit("ERR RANGE"); return
                     v = float(bits[1]); limit = 30 if op == "MOVE" else 180
