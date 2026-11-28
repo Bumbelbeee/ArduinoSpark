@@ -2,7 +2,7 @@
 
 **Kurzfassung (DE):** Das Projekt entstand am 28. November 2026 an einem Tag auf einem OpenAI-Hackathon im Team Mike Mayer, Ben und Talha. Die Firmware steuert den Sparki beim Linienfolgen und übernimmt zeitkritische Sicherheitsstopps. Ein Python-Backend auf dem Laptop verbindet Weboberfläche, lokale Vosk-Sprachsteuerung und einen KI-Agenten, der Missionen mit Sensoren und Befehlen ausführt.
 
-*An ArcBotics Sparki that follows a line and accepts sensor-based missions through a laptop-hosted agent.*
+*Built in one day by a three-person team orchestrating parallel Codex agents, with a headless compile-and-flash pipeline and no Arduino IDE.*
 
 ![Demo](docs/media/demo.gif)
 
@@ -98,6 +98,32 @@ The simulator is a small tabletop model with a fixed cup, an optional obstacle a
 The project was built in one day at an OpenAI hackathon on November 28, 2026, by Mike Mayer, Ben and Talha. Most of the code was written by Codex agents working in parallel, with separate worktrees and branches for Firmware, Backend, Website, Tester and Debugger tasks; the boundaries and workflow are recorded in [AGENTS.md](AGENTS.md) and [docs/codex-plan.md](docs/codex-plan.md).
 
 The team defined the architecture and interface contracts, split work into reviewable tasks, tested the robot hardware, investigated failures and integrated the branches. A protocol-compatible simulated Sparki supports software work without hardware. The website includes guided hardware tests, and `logs/latest.log` records serial, HTTP, client and error events for diagnosis.
+
+## Headless firmware toolchain
+
+The firmware toolchain does not use the Arduino IDE. `kompilieren.cmd` invokes `arduino-builder` from the SparkiDuino installation, compiles the sketch and writes the HEX file and build output under `build/`. The command-line build also reports flash and global RAM use, so a coding agent can edit the sketch, compile it and report memory use without someone operating the IDE.
+
+The website upload button calls `POST /api/upload`. The backend closes its current serial connection, runs `kompilieren.cmd`, performs the 1200-baud bootloader reset, finds the Sparki bootloader device and writes the HEX file with `avrdude`. It waits for the normal device connection to return; the website then calls `/api/connect` again automatically.
+
+Agents may compile but must not flash or open the robot's serial connection. A feature-branch upload could silently replace firmware the team had already tested; `AGENTS.md` therefore reserves uploads for a person after review and testing. The fake-mode checks exercise the backend and website flow, but do not execute the compiled firmware or replace hardware validation.
+
+```mermaid
+flowchart LR
+  Agent["Codex agent<br/>edit firmware"] --> Compile["kompilieren.cmd<br/>arduino-builder"]
+  Compile --> Hex["HEX + memory report<br/>build/"]
+  Hex --> Fake["Tester agent<br/>Fake-mode software checks"]
+  Fake --> Human["Human reviews and uploads<br/>with website button"]
+  Human --> Api["POST /api/upload"]
+  Api --> Reset["1200-baud bootloader reset<br/>find bootloader device"]
+  Reset --> Flash["avrdude writes HEX"]
+  Flash --> Reconnect["Website calls /api/connect"]
+  Reconnect --> Hardware["Guided hardware tests<br/>on the Sparki"]
+  Hardware --> Logs["logs/latest.log"]
+  Logs --> Debugger["Debugger agent<br/>diagnosis + correction prompts"]
+  Debugger --> Agent
+```
+
+This is the intended review loop: an agent changes and compiles firmware, a tester checks the software flow in fake mode, a person flashes the reviewed build from the website, hardware checks run, and the debugger uses the log to prepare focused fixes.
 
 ## Challenges and lessons learned
 
