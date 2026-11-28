@@ -1,4 +1,5 @@
 #include <Sparki.h>
+#include <avr/pgmspace.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -64,6 +65,22 @@ bool leseGanzzahl(char *text, long *wert) {
   if (*ende != '\0') return false;
   *wert = zahl;
   return true;
+}
+
+bool leseZweiGanzzahlen(char *text, long *erste, long *zweite) {
+  char *ende;
+  while (*text == ' ' || *text == '\t') text++;
+  if (*text == '\0') return false;
+  *erste = strtol(text, &ende, 10);
+  if (ende == text) return false;
+  text = ende;
+  while (*text == ' ' || *text == '\t') text++;
+  if (*text == '\0') return false;
+  *zweite = strtol(text, &ende, 10);
+  if (ende == text) return false;
+  text = ende;
+  while (*text == ' ' || *text == '\t') text++;
+  return *text == '\0';
 }
 
 bool leseDreiGanzzahlen(char *text, long *erste, long *zweite, long *dritte) {
@@ -225,6 +242,50 @@ void greiferFahren(bool oeffnen) {
   }
 }
 
+void zeichneGesichtHappy() {
+  sparki.drawCircle(64, 32, 28);
+  sparki.drawCircleFilled(53, 23, 2);
+  sparki.drawCircleFilled(75, 23, 2);
+  sparki.drawLine(50, 39, 55, 44);
+  sparki.drawLine(55, 44, 64, 48);
+  sparki.drawLine(64, 48, 73, 44);
+  sparki.drawLine(73, 44, 78, 39);
+}
+
+void zeichneGesichtSad() {
+  sparki.drawCircle(64, 32, 28);
+  sparki.drawCircleFilled(53, 23, 2);
+  sparki.drawCircleFilled(75, 23, 2);
+  sparki.drawLine(50, 46, 55, 41);
+  sparki.drawLine(55, 41, 64, 38);
+  sparki.drawLine(64, 38, 73, 41);
+  sparki.drawLine(73, 41, 78, 46);
+}
+
+void zeichneGesichtSurprised() {
+  sparki.drawCircle(64, 32, 28);
+  sparki.drawCircle(53, 23, 5);
+  sparki.drawCircle(75, 23, 5);
+  sparki.drawCircle(64, 43, 6);
+}
+
+void zeichneGesichtNeutral() {
+  sparki.drawCircle(64, 32, 28);
+  sparki.drawCircleFilled(53, 23, 2);
+  sparki.drawCircleFilled(75, 23, 2);
+  sparki.drawLine(53, 43, 75, 43);
+}
+
+void zeichneGesichtThinking() {
+  sparki.drawCircle(64, 32, 28);
+  sparki.drawCircleFilled(53, 23, 2);
+  sparki.drawCircleFilled(75, 23, 2);
+  sparki.drawLine(70, 17, 79, 14);
+  sparki.drawLine(59, 44, 69, 41);
+  sparki.drawCircle(86, 12, 3);
+  sparki.drawCircle(92, 7, 2);
+}
+
 void verarbeiteZeile() {
   byte zeilenLaenge = befehlLaenge;
   befehlPuffer[befehlLaenge] = '\0';
@@ -244,7 +305,8 @@ void verarbeiteZeile() {
   char *werte = trenner ? fin + 1 : fin;
   while (*werte == ' ' || *werte == '\t') werte++;
 
-  if (bewegungLaeuft && strcmp(arg, "STATUS") && strcmp(arg, "PING") && strcmp(arg, "LIGHT") && strcmp(arg, "EDGE")) {
+  if (bewegungLaeuft && strcmp(arg, "STATUS") && strcmp(arg, "PING") && strcmp(arg, "LIGHT") && strcmp(arg, "EDGE") &&
+      strcmp_P(arg, PSTR("BEEP")) && strcmp_P(arg, PSTR("LCD"))) {
     Serial.println(F("ERR BUSY"));
     return;
   }
@@ -258,6 +320,72 @@ void verarbeiteZeile() {
     Serial.print(F("OK EDGE ")); Serial.print(sparki.edgeLeft()); Serial.print(' ');
     Serial.print(sparki.lineLeft()); Serial.print(' '); Serial.print(sparki.lineCenter()); Serial.print(' ');
     Serial.print(sparki.lineRight()); Serial.print(' '); Serial.println(sparki.edgeRight());
+  } else if (!strcmp_P(arg, PSTR("BEEP"))) {
+    long hz, ms;
+    if (!leseZweiGanzzahlen(werte, &hz, &ms) || hz < 100 || hz > 5000 || ms < 10 || ms > 2000) {
+      Serial.println(F("ERR RANGE"));
+    } else {
+      sparki.beep((int)hz, (int)ms);
+      Serial.print(F("OK BEEP ")); Serial.print(hz); Serial.print(' '); Serial.println(ms);
+    }
+  } else if (!strcmp_P(arg, PSTR("LCD"))) {
+    char *unterbefehl = werte;
+    char *endeUnterbefehl = unterbefehl;
+    while (*endeUnterbefehl && *endeUnterbefehl != ' ' && *endeUnterbefehl != '\t') endeUnterbefehl++;
+    char trennerUnterbefehl = *endeUnterbefehl;
+    *endeUnterbefehl = '\0';
+    char *lcdWerte = trennerUnterbefehl ? endeUnterbefehl + 1 : endeUnterbefehl;
+    while (*lcdWerte == ' ' || *lcdWerte == '\t') lcdWerte++;
+
+    if (!strcmp_P(unterbefehl, PSTR("TEXT"))) {
+      byte textLaenge = 0;
+      while (lcdWerte[textLaenge] != '\0' && textLaenge <= 30) textLaenge++;
+      bool textGueltig = textLaenge >= 1 && textLaenge <= 30;
+      for (byte i = 0; i < textLaenge && textGueltig; i++) {
+        unsigned char zeichen = (unsigned char)lcdWerte[i];
+        if (zeichen < 32 || zeichen > 126) textGueltig = false;
+      }
+      if (!textGueltig) {
+        Serial.println(F("ERR RANGE"));
+      } else {
+        sparki.clearLCD();
+        sparki.print(lcdWerte);
+        sparki.updateLCD();
+        Serial.println(F("OK LCD TEXT"));
+      }
+    } else if (!strcmp_P(unterbefehl, PSTR("CLEAR"))) {
+      if (*lcdWerte != '\0') {
+        Serial.println(F("ERR RANGE"));
+      } else {
+        sparki.clearLCD();
+        sparki.updateLCD();
+        Serial.println(F("OK LCD CLEAR"));
+      }
+    } else if (!strcmp_P(unterbefehl, PSTR("FACE"))) {
+      if (!strcmp_P(lcdWerte, PSTR("HAPPY"))) {
+        sparki.clearLCD();
+        zeichneGesichtHappy();
+      } else if (!strcmp_P(lcdWerte, PSTR("SAD"))) {
+        sparki.clearLCD();
+        zeichneGesichtSad();
+      } else if (!strcmp_P(lcdWerte, PSTR("SURPRISED"))) {
+        sparki.clearLCD();
+        zeichneGesichtSurprised();
+      } else if (!strcmp_P(lcdWerte, PSTR("NEUTRAL"))) {
+        sparki.clearLCD();
+        zeichneGesichtNeutral();
+      } else if (!strcmp_P(lcdWerte, PSTR("THINKING"))) {
+        sparki.clearLCD();
+        zeichneGesichtThinking();
+      } else {
+        Serial.println(F("ERR UNKNOWN"));
+        return;
+      }
+      sparki.updateLCD();
+      Serial.print(F("OK LCD FACE ")); Serial.println(lcdWerte);
+    } else {
+      Serial.println(F("ERR UNKNOWN"));
+    }
   } else if (!strcmp(arg, "SCAN")) {
     long von, bis, schritt;
     if (!leseDreiGanzzahlen(werte, &von, &bis, &schritt) ||
