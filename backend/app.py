@@ -3,6 +3,7 @@ from urllib.parse import urlparse, parse_qs
 from pathlib import Path
 from queue import Queue, Empty
 import argparse, json, subprocess, threading, time, re
+import os, socket, sys
 try:
     import serial
     from serial.tools import list_ports
@@ -19,6 +20,7 @@ BAUD = 9600
 lock = threading.RLock()
 lines, seq, running = [], 0, False
 fake_mode = False
+version = "unbekannt"
 port_obj = None
 commands = Queue()
 urgent = Queue()
@@ -80,6 +82,56 @@ class SerialWorker:
 class RobotError(Exception): pass
 worker = SerialWorker()
 
+class SparkiHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = False
+    def server_bind(self):
+        if os.name == "nt":
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+def port_owners(port):
+    if os.name != "nt":
+        return []
+    result = subprocess.run(["netstat", "-ano", "-p", "tcp"], capture_output=True, text=True, timeout=5)
+    pids = set()
+    for row in result.stdout.splitlines():
+        columns = row.split()
+        if len(columns) >= 5 and columns[0].upper() == "TCP" and columns[1].rsplit(":", 1)[-1] == str(port) and columns[2].endswith(":0"):
+            if columns[4].isdigit(): pids.add(int(columns[4]))
+    owners = []
+    for pid in pids:
+        script = f"$p=Get-CimInstance Win32_Process -Filter 'ProcessId={pid}' -ErrorAction SilentlyContinue; if($p){{[PSCustomObject]@{{Pid=$p.ProcessId;Name=$p.Name;CommandLine=$p.CommandLine}}|ConvertTo-Json -Compress}}"
+        try:
+            info = subprocess.run(["powershell", "-NoProfile", "-Command", script], capture_output=True, text=True, timeout=5)
+            data = json.loads(info.stdout) if info.stdout.strip() else {"Pid": pid, "Name": "unbekannt", "CommandLine": ""}
+            owners.append(data)
+        except Exception:
+            owners.append({"Pid": pid, "Name": "unbekannt", "CommandLine": ""})
+    return owners
+
+def stop_old_instances(port):
+    # Windows permits reuse in ways that can route traffic to a stale server.
+    if os.name == "nt":
+        owners = port_owners(port)
+        for owner in owners:
+            name = str(owner.get("Name", ""))
+            command = str(owner.get("CommandLine", ""))
+            pid = int(owner.get("Pid", 0))
+            if name.lower() in ("python.exe", "pythonw.exe") and "app.py" in command.lower():
+                print(f"Alte Sparki-Steuerung (PID {pid}) wird beendet", flush=True)
+                subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, timeout=5)
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    if not port_owners(port):
+                        return
+                    time.sleep(.2)
+                raise RuntimeError("Alte Sparki-Steuerung beendet, Port oder COM-Port ist nach 5 s noch belegt.")
+            raise RuntimeError(f"Port {port} ist durch {name or 'unbekanntes Programm'} (PID {pid}) belegt.")
+    else:
+        with socket.socket() as probe:
+            try: probe.bind(("127.0.0.1", port))
+            except OSError: raise RuntimeError(f"Port {port} ist bereits belegt.")
+
 def connect_port(name=None):
     global port_obj, fake_mode
     with lock:
@@ -132,7 +184,7 @@ class Handler(BaseHTTPRequestHandler):
             if path.path == "/": self.respond((ROOT / "web" / "index.html").read_bytes(), content_type="text/html; charset=utf-8")
             elif path.path == "/api/status":
                 with lock: connected = bool(port_obj and getattr(port_obj, "is_open", True))
-                self.respond({"connected": connected, "running": running, "fake": fake_mode})
+                self.respond({"connected": connected, "running": running, "fake": fake_mode, "version": version})
             elif path.path == "/api/logs":
                 after = int(parse_qs(path.query).get("after", ["0"])[0])
                 with lock: found = [x for x in lines if x["id"] > after]
@@ -173,5 +225,16 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(); parser.add_argument("--fake", action="store_true"); parser.add_argument("--host", default="127.0.0.1"); args = parser.parse_args()
     fake_mode = args.fake
-    print(f"Sparki-Steuerung: http://{args.host}:8765")
-    ThreadingHTTPServer((args.host, 8765), Handler).serve_forever()
+    try:
+        commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, capture_output=True, text=True, timeout=3)
+        version = commit.stdout.strip() if commit.returncode == 0 else "unbekannt"
+    except Exception:
+        version = "unbekannt"
+    try:
+        stop_old_instances(8765)
+        server = SparkiHTTPServer((args.host, 8765), Handler)
+        print(f"Sparki-Steuerung: http://{args.host}:8765 | Modus: {'Fake' if fake_mode else 'echt'} | Version: {version}", flush=True)
+        server.serve_forever()
+    except (OSError, RuntimeError) as exc:
+        print(f"Start fehlgeschlagen: {exc}", file=sys.stderr, flush=True)
+        sys.exit(1)
