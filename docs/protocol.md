@@ -1,31 +1,70 @@
 # Serielles Protokoll Sparki ↔ Laptop
 
-Verbindung: USB-Seriell, **9600 Baud**, Standardport `COM7` (in der Weboberfläche wählbar).
-Dieses Dokument ist der Vertrag zwischen Firmware (`firmware/`) und Backend (`backend/`).
-Jeder neue Befehl wird hier eingetragen, **bevor** er gemergt wird.
+Verbindung: USB-Seriell, **9600 Baud**, Standardport `COM7`. Jede Zeile endet mit `\n`.
+Dieses Dokument ist der **Vertrag** zwischen Firmware (`firmware/`) und Backend (`backend/`).
+Nur Menschen ändern diese Datei. Braucht ein Agent eine Änderung, schlägt er sie vor und
+baut sie nicht eigenmächtig ein.
 
-## Befehle Laptop → Sparki
+## Richtungen und Einheiten (gelten überall)
+
+- Strecken in **cm**, Winkel in **Grad**.
+- `MOVE`: positiv = vorwärts, negativ = rückwärts.
+- `TURN`: **positiv = nach rechts** (im Uhrzeigersinn, von oben gesehen), negativ = nach links.
+- `SCAN`-Winkel: 0 = geradeaus, **positiv = rechts**, negativ = links, Bereich −80 … 80.
+  Die Firmware rechnet intern so um, dass das stimmt – egal wie Sparkis Servo selbst zählt.
+- Abstand `-1` = nichts im Messbereich.
+
+## Bestehende Befehle (nicht verändern)
 
 | Befehl | Wirkung | Antwort |
 | --- | --- | --- |
-| `G` / `g` | Linienfolgen starten | `STATUS:LAEUFT` |
-| `S` / `s` | Stoppen, Motoren aus | `STATUS:GESTOPPT` |
+| `G` | Linienfolgen starten | `STATUS:LAEUFT` |
+| `S` | Alles stoppen: Linienfolgen **und** laufende `MOVE`/`TURN` | `STATUS:GESTOPPT` |
 
-Das Backend hängt an jeden Befehl ein `\n` an; die Firmware ignoriert alle anderen Zeichen.
+## Telemetrie (bestehend, nicht verändern)
 
-## Telemetrie Sparki → Laptop
-
-Einmal pro Sekunde, unabhängig von Befehlen:
+Einmal pro Sekunde, ungefragt:
 
 ```
 L:<links> M:<mitte> R:<rechts> Fehler:<abweichung> Motor:<links>/<rechts> Status:<LAEUFT|GESTOPPT>
 ```
 
-- `L`, `M`, `R`: Rohwerte der Liniensensoren (kleiner = dunkler, Schwelle 700)
-- `Fehler`: Abweichung von der Linienmitte, −100 … 100 (negativ = Linie liegt links)
-- `Motor`: aktuelle Geschwindigkeit links/rechts in Prozent
+Das Backend muss Telemetrie- und `STATUS:`-Zeilen von Befehlsantworten unterscheiden:
+**Antworten auf neue Befehle beginnen immer mit `OK ` oder `ERR `.**
 
-## Geplant (siehe Spec für den Agenten)
+## Neue Befehle
 
-`PING`, `SCAN a1 a2 step`, `LIGHT`, `EDGE`, `GRIP OPEN|CLOSE`, `STATUS`, jeweils mit
-genau einer Antwortzeile `OK …` oder `ERR …`. Erst eintragen, wenn implementiert und getestet.
+Ein Befehl pro Zeile. Auf jeden neuen Befehl kommt **genau eine** Antwortzeile `OK …` oder
+`ERR <GRUND> …`. `MOVE`, `TURN` und `GRIP` antworten erst, wenn die Bewegung fertig ist.
+Läuft gerade das Linienfolgen (`G`), werden `MOVE`, `TURN` und `GRIP` mit `ERR BUSY` abgelehnt.
+
+| Befehl | Wirkung | Antwort bei Erfolg |
+| --- | --- | --- |
+| `PING` | Ultraschall-Abstand messen (Kopf bleibt, wo er ist) | `OK PING 23` |
+| `SCAN <von> <bis> <schritt>` | Kopf von `<von>` bis `<bis>` drehen, bei jedem Schritt messen (ca. 150 ms Pause), danach Kopf auf 0 | `OK SCAN -60:45 -40:38 -20:22 0:21 20:-1 40:80 60:-1` |
+| `LIGHT` | 3 Lichtsensoren lesen | `OK LIGHT <links> <mitte> <rechts>` |
+| `EDGE` | 5 Boden-Sensoren lesen, von links nach rechts | `OK EDGE <kanteL> <linieL> <linieM> <linieR> <kanteR>` |
+| `MOVE <cm>` | geradeaus fahren, −30 … 30 | `OK MOVE 10` |
+| `TURN <grad>` | auf der Stelle drehen, −180 … 180 | `OK TURN 90` |
+| `GRIP OPEN` / `GRIP CLOSE` | Greifer öffnen/schließen, danach Motor aus | `OK GRIP OPEN` |
+| `STATUS` | Kurzzustand | `OK STATUS mode=<IDLE\|LINE\|MOVE> dist=<cm>` |
+
+## Fehlerantworten
+
+| Antwort | Bedeutung |
+| --- | --- |
+| `ERR EDGE` | Tischkante erkannt, Bewegung sofort gestoppt |
+| `ERR OBSTACLE <cm>` | Hindernis näher als 4 cm bei Vorwärtsfahrt, gestoppt (nicht bei offenem Greifer) |
+| `ERR STOPPED` | Bewegung durch `S` abgebrochen |
+| `ERR BUSY` | Linienfolgen läuft, erst `S` senden |
+| `ERR RANGE` | Wert außerhalb des erlaubten Bereichs |
+| `ERR UNKNOWN` | Befehl nicht erkannt |
+
+## Am echten Sparki geprüft
+
+Hier eintragen, was am Roboter getestet wurde (Datum, Befehl, Ergebnis):
+
+- [ ] `TURN 90` dreht nach rechts
+- [ ] `SCAN`: Objekt rechts liefert positiven Winkel
+- [ ] `MOVE 10` fährt ca. 10 cm
+- [ ] `ERR EDGE` an der Tischkante

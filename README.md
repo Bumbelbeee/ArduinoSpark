@@ -10,6 +10,9 @@ firmware/Sparki_Linienfolger/   Arduino-Sketch (Linienfolgen, serielle Befehle, 
 backend/                        app.py: lokaler HTTP-Server, Serial-Verbindung, Kompilieren & Upload
 web/                            index.html: Steuerseite mit Start/Stopp, Live-Logs, Upload
 docs/protocol.md                serielles Protokoll – Vertrag zwischen Firmware und Backend
+docs/api.md                     HTTP-API – Vertrag zwischen Backend und Website
+docs/codex-plan.md              Plan und Prompts für drei parallele Codex-Agenten
+AGENTS.md                       Regeln für Codex (Rollen, RAM-Grenzen, Verträge)
 kompilieren.cmd                 kompiliert den Sketch für ArcBotics Sparki nach build/
 starten.cmd                     startet die Weboberfläche unter http://127.0.0.1:8765
 ```

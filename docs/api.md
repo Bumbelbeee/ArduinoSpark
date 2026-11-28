@@ -1,0 +1,50 @@
+# HTTP-API des Backends
+
+Vertrag zwischen Backend (`backend/`) und Website (`web/`). Nur Menschen ändern diese Datei.
+Server: `http://127.0.0.1:8765` (mit `--host 0.0.0.0` im WLAN erreichbar).
+Alle Antworten JSON. Fehler: `{"error": "<text>"}` mit Status
+`400` (ungültige Eingabe/Limit), `409` (Roboter meldet `ERR …`, z. B. `"EDGE"`),
+`503` (nicht verbunden).
+
+## Bestehend (nicht verändern)
+
+| Methode | Pfad | Body | Antwort |
+| --- | --- | --- | --- |
+| GET | `/` | – | Website |
+| GET | `/api/status` | – | `{"connected": true, "running": false, "fake": false}` (`fake` neu) |
+| GET | `/api/logs?after=<id>` | – | `{"lines": [{"id": 1, "text": "..."}]}` |
+| POST | `/api/connect` | `{"port": "COM7"}` | `{"ok": true}` |
+| POST | `/api/start` | – | `{"ok": true}` |
+| POST | `/api/stop` | – | `{"ok": true}` – stoppt Roboter **und** laufende Mission, umgeht jede Warteschlange |
+| POST | `/api/upload` | – | `{"ok": true}` |
+
+## Roboter-Tools (neu)
+
+| Methode | Pfad | Body | Antwort |
+| --- | --- | --- | --- |
+| GET | `/api/distance` | – | `{"cm": 23}` |
+| POST | `/api/scan` | `{"from": -60, "to": 60, "step": 20}` | `{"readings": [{"angle": -60, "cm": 45}, ...], "closest": {"angle": 0, "cm": 21}}` |
+| GET | `/api/light` | – | `{"left": 512, "center": 780, "right": 430}` |
+| GET | `/api/edges` | – | `{"edge_left": 900, "line_left": 850, "line_center": 300, "line_right": 870, "edge_right": 910}` |
+| POST | `/api/move` | `{"cm": 10}` | `{"ok": true, "cm": 10}` |
+| POST | `/api/turn` | `{"deg": 90}` | `{"ok": true, "deg": 90}` |
+| POST | `/api/gripper` | `{"action": "open"}` | `{"ok": true, "action": "open"}` |
+
+Limits (im Backend erzwingen, Antwort `400`): `cm` −30 … 30, `deg` −180 … 180,
+Scan-Winkel −80 … 80, `step` 5 … 40.
+
+## Mission / Agent (neu)
+
+| Methode | Pfad | Body | Antwort |
+| --- | --- | --- | --- |
+| POST | `/api/mission` | `{"text": "Finde den Becher"}` | `{"ok": true, "mission_id": 3}` – `409`, wenn schon eine läuft |
+| GET | `/api/mission` | – | `{"mission_id": 3, "state": "idle\|running\|done\|failed\|stopped", "summary": "...", "tool_calls": 7}` |
+| GET | `/api/agent-log?after=<id>` | – | `{"entries": [{"id": 12, "mission_id": 3, "type": "thought\|tool_call\|tool_result\|done\|error", "text": "...", "data": {}}]}` |
+
+Max. 30 Tool-Calls pro Mission, danach `failed` und automatisch Stopp.
+
+## Vision (später)
+
+| Methode | Pfad | Body | Antwort |
+| --- | --- | --- | --- |
+| GET | `/api/look` | – | `{"description": "...", "image": "data:image/jpeg;base64,..."}` |
