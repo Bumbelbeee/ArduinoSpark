@@ -77,10 +77,11 @@ Gleiches Prinzip: eine Zeile pro Befehl, genau eine Antwortzeile `OK …` / `ERR
 `HEAD`, `SPEED` und `AUTOCLEAR` sind auch während des Linienfolgens erlaubt (kein `ERR BUSY`).
 
 **Hindernis räumen** (nur bei `AUTOCLEAR ON` und laufendem Linienfolgen): Ultraschall regelmäßig
-messen; ist ein Objekt mehrmals hintereinander ≤ 8 cm entfernt → anhalten, Greifer öffnen, ca. 5 cm
-vorfahren, greifen, 90° links drehen, ca. 1 s vorschieben, loslassen, ca. 1 s zurück, 90° rechts
+messen; ist ein Objekt mehrmals hintereinander ≤ 6 cm entfernt → anhalten, Abstand erneut messen,
+Greifer öffnen, um (gemessener Abstand + 1 cm) vorfahren (höchstens 8 cm), greifen, 90° links drehen, ca. 1 s vorschieben, loslassen, ca. 1 s zurück, 90° rechts
 drehen, Linienfolgen fortsetzen. Kanten-Stopp gilt auch hier. Meldungen (ungefragt, wie `STATUS:LAEUFT`):
-`STATUS:HINDERNIS` beim Beginn, `STATUS:HINDERNIS_FERTIG` danach.
+`STATUS:HINDERNIS` beim Beginn, `STATUS:HINDERNIS_FERTIG` danach, `STATUS:HINDERNIS_ABGEBROCHEN`
+wenn ein Schritt abbricht (z. B. Tischkante oder `S`).
 
 **Linie verloren** (während des Linienfolgens): nach der bisherigen kurzen Suche einmal
 `STATUS:LINIE_VERLOREN` senden, RGB-LED rot blinken lassen, auf der Stelle in kleinen Schritten
