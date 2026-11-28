@@ -223,13 +223,13 @@ void verarbeiteZeile() {
   char *werte = trenner ? fin + 1 : fin;
   while (*werte == ' ' || *werte == '\t') werte++;
 
-  if (bewegungLaeuft && strcmp(arg, "STATUS")) {
+  if (bewegungLaeuft && strcmp(arg, "STATUS") && strcmp(arg, "PING") && strcmp(arg, "LIGHT") && strcmp(arg, "EDGE")) {
     Serial.println(F("ERR BUSY"));
     return;
   }
 
   if (!strcmp(arg, "PING")) {
-    Serial.print(F("OK PING ")); Serial.println(sparki.ping());
+    Serial.print(F("OK PING ")); Serial.println(bewegungLaeuft ? sparki.ping_single() : sparki.ping());
   } else if (!strcmp(arg, "LIGHT")) {
     Serial.print(F("OK LIGHT ")); Serial.print(sparki.lightLeft()); Serial.print(' ');
     Serial.print(sparki.lightCenter()); Serial.print(' '); Serial.println(sparki.lightRight());
