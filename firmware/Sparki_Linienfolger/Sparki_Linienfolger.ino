@@ -4,6 +4,7 @@
 #include <string.h>
 
 const int SCHWELLE = 700;
+const int KANTEN_SCHWELLE = 100;
 int GRUNDTEMPO = 100;
 const int LENKSTAERKE = 55;
 const int MIN_TEMPO = 30;
@@ -144,7 +145,7 @@ void sendeBewegungsTelemetrie() {
 }
 
 byte pruefeBewegungssicherheit(bool vorwaerts) {
-  if (sparki.edgeLeft() < SCHWELLE || sparki.edgeRight() < SCHWELLE) {
+  if (sparki.edgeLeft() < KANTEN_SCHWELLE || sparki.edgeRight() < KANTEN_SCHWELLE) {
     sparki.moveStop();
     return 1;
   }
@@ -331,9 +332,12 @@ void raeumeHindernis() {
 
   if (autoclearKannWeiter() && bewegungsFehler == 0 && erfolgreich) {
     Serial.println(F("STATUS:HINDERNIS_FERTIG"));
-  } else if (bewegungsFehler == 1) {
-    programmLaeuft = false;
-    sparki.moveStop();
+  } else {
+    Serial.println(F("STATUS:HINDERNIS_ABGEBROCHEN"));
+    if (bewegungsFehler == 1) {
+      programmLaeuft = false;
+      sparki.moveStop();
+    }
   }
   autoclearLaeuft = false;
   objektTreffer = 0;
