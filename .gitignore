@@ -6,6 +6,7 @@ build/
 venv/
 __pycache__/
 *.pyc
+models/vosk-model-*/
 
 # Editor / Betriebssystem
 .vscode/

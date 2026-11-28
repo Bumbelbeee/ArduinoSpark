@@ -21,16 +21,46 @@ starten.cmd                     startet die Weboberfläche unter http://127.0.0.
 
 1. SparkiDuino installieren (Standardpfad `C:\Program Files (x86)\SparkiDuino`) und Python 3.
 2. Sparki per USB anschließen und einschalten.
-3. `starten.cmd` doppelklicken – legt beim ersten Mal eine `.venv` an, installiert PySerial
-   und öffnet die Steuerseite.
+3. `starten.cmd` doppelklicken – legt beim ersten Mal eine `.venv` an, installiert die
+   Python-Abhängigkeiten und öffnet die Steuerseite.
 4. Port wählen (Standard `COM7`), **Verbinden**, dann **Start** / **Stopp**.
 5. **Sketch kompilieren & hochladen** kompiliert `firmware/` und flasht den Sparki.
 
 `build/` ist nicht im Repo; `kompilieren.cmd` erzeugt die HEX-Datei neu.
 
-> **Hinweis:** In `kompilieren.cmd` ist der Pfad zur AVR-Toolchain (`TOOLCHAIN`) noch
-> rechnerspezifisch. Auf einem anderen Rechner diesen Pfad anpassen.
-> Der Upload nutzt für den Bootloader-Reset fest `COM7` (`backend/app.py`, Funktion `upload`).
+> **Hinweis:** `kompilieren.cmd` verwendet die AVR-Toolchain aus der SparkiDuino-Standardinstallation.
+> Der Upload nutzt für den Bootloader-Reset den ausgewählten, verbundenen Port
+> (`backend/app.py`, Funktion `upload`).
+
+## Sprachsteuerung
+
+Die Sprachsteuerung läuft offline mit Vosk und dem Mikrofon des Laptops. Lade das
+[englische Vosk-Modell vosk-model-en-us-0.22-lgraph (ZIP, 128 MB)](https://alphacephei.com/vosk/models/vosk-model-en-us-0.22-lgraph.zip)
+herunter und entpacke es so, dass diese Ordner vorhanden sind:
+
+```
+models/vosk-model-en-us-0.22-lgraph/am
+models/vosk-model-en-us-0.22-lgraph/conf
+models/vosk-model-en-us-0.22-lgraph/graph
+```
+
+`starten.cmd` installiert `vosk` und `sounddevice` automatisch. Verbinde den Sparki und
+starte die Sprachsteuerung mit `POST /api/voice/start`; mit `POST /api/voice/stop` beendest
+du sie. Bei fehlender Bibliothek oder fehlendem Modell steht die Ursache in `voiceError`
+unter `/api/status`.
+
+Erkannte englische Befehle:
+
+- **Stop** / **Halt**: stoppt den Sparki und eine laufende Mission.
+- **Continue** / **Resume** / **Go** / **Start**: startet das Linienfolgen.
+- **Turn** / **Rotate** / **Spin**: dreht 360°; vorheriges Linienfolgen wird fortgesetzt.
+- **Hello**: hält 2 Sekunden an, schwenkt den Sensorkopf zweimal von −30° auf +30°,
+  zentriert ihn und setzt den vorherigen Fahrzustand fort.
+- **Slower** / **Slow down**: setzt das Tempo auf 30 %.
+- **Faster** / **Speed up**: setzt das Tempo auf 100 %.
+
+Die Befehle werden erst nach abgeschlossener Erkennung ausgeführt. Außerhalb einer Mission
+bestätigt Sparki die Erkennung mit einem kurzen Ton und Text auf dem Display.
 
 ## Arbeiten im Team
 
@@ -47,6 +77,7 @@ starten.cmd                     startet die Weboberfläche unter http://127.0.0.
 
 - [x] Linienfolgen mit Lenkregelung und Liniensuche bei Verlust
 - [x] Start/Stopp per Serial und Weboberfläche, Live-Telemetrie, Upload aus dem Browser
+- [x] Offline-Sprachsteuerung mit Vosk (Englisch)
 - [ ] Sensor-Befehle (`PING`, `SCAN`, `LIGHT`, `EDGE`, `GRIP`)
 - [ ] Agent mit Tools (Codex/OpenAI) und Missions-Eingabe
 - [ ] Sicherheit: Kanten-Stopp in der Firmware, Limits im Backend

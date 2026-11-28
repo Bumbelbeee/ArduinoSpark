@@ -13,17 +13,26 @@ except ImportError:
     serial = None
     list_ports = None
 from fake_sparki import FakeSparki
+from voice import VoiceListener
 
 ROOT = Path(__file__).resolve().parent.parent
 SPARKI = Path(r"C:\Program Files (x86)\SparkiDuino")
 AVR = SPARKI / "hardware" / "tools" / "avr"
 HEX = ROOT / "build" / "Sparki_Linienfolger.ino.hex"
+VOICE_MODEL = ROOT / "models" / "vosk-model-en-us-0.22-lgraph"
 LOG_DIR = ROOT / "logs"
 LOG_FILE = LOG_DIR / "latest.log"
 BAUD = 9600
+DEFAULT_PORT = "COM7"
 lock = threading.RLock()
 log_file_lock = threading.Lock()
 lines, seq, running = [], 0, False
+active_port = DEFAULT_PORT
+speed = 100
+autoclear = False
+voice_active = False
+voice_error = ""
+voice_listener = None
 fake_mode = False
 version = "unbekannt"
 port_obj = None
@@ -37,6 +46,10 @@ mission_stop_event = None
 melody_lock = threading.RLock()
 melody_stop_events = set()
 melody_stop_in_progress = 0
+gesture_lock = threading.RLock()
+gesture_busy = False
+gesture_stop_event = None
+gesture_thread = None
 MAX_MISSION_TOOL_CALLS = 30
 OPENAI_API_URL = "https://api.openai.com/v1/responses"
 def lade_env_datei():
@@ -227,6 +240,200 @@ class RobotError(Exception): pass
 class MissionConflict(Exception): pass
 worker = SerialWorker()
 
+def set_running(value):
+    global running
+    with lock:
+        running = bool(value)
+
+def set_line_following(on, cancel_event=None):
+    if type(on) is not bool: raise ValueError("on muss true oder false sein.")
+    if on:
+        worker.send("G", cancel_event=cancel_event)
+        set_running(True)
+    else:
+        worker.send("S", stop=True)
+        set_running(False)
+
+def set_robot_speed(percent, cancel_event=None):
+    global speed
+    if type(percent) is not int or not 30 <= percent <= 100:
+        raise ValueError("percent muss eine ganze Zahl zwischen 30 und 100 sein.")
+    worker.send(f"SPEED {percent}", cancel_event=cancel_event)
+    with lock:
+        speed = percent
+
+def set_head_angle(deg, cancel_event=None):
+    if type(deg) is not int or not -80 <= deg <= 80:
+        raise ValueError("deg muss eine ganze Zahl zwischen -80 und 80 sein.")
+    worker.send(f"HEAD {deg}", cancel_event=cancel_event)
+
+def set_autoclear(on, cancel_event=None):
+    global autoclear
+    if type(on) is not bool: raise ValueError("on muss true oder false sein.")
+    worker.send("AUTOCLEAR " + ("ON" if on else "OFF"), cancel_event=cancel_event)
+    with lock:
+        autoclear = on
+
+def _wait_for_gesture(cancel_event, seconds):
+    if cancel_event.wait(seconds):
+        raise MissionStopped("Geste durch Stopp abgebrochen.")
+
+def _perform_gesture(kind, cancel_event):
+    with lock:
+        resume_line_following = running
+    if cancel_event.is_set(): raise MissionStopped("Geste durch Stopp abgebrochen.")
+    worker.send("S", stop=True)
+    set_running(False)
+    try:
+        if kind == "spin":
+            worker.send("TURN 180", cancel_event=cancel_event)
+            worker.send("TURN 180", cancel_event=cancel_event)
+        elif kind == "hello":
+            _wait_for_gesture(cancel_event, 2.0)
+            for deg in (-30, 30, -30, 30):
+                worker.send(f"HEAD {deg}", cancel_event=cancel_event)
+                _wait_for_gesture(cancel_event, 0.35)
+            worker.send("HEAD 0", cancel_event=cancel_event)
+        else:
+            raise ValueError("Unbekannte Geste.")
+    finally:
+        if resume_line_following and not cancel_event.is_set():
+            worker.send("G", cancel_event=cancel_event)
+            set_running(True)
+
+def _release_gesture(cancel_event):
+    global gesture_busy, gesture_stop_event, gesture_thread
+    with gesture_lock:
+        if gesture_stop_event is cancel_event:
+            gesture_busy = False
+            gesture_stop_event = None
+            gesture_thread = None
+
+def _gesture_worker(kind, cancel_event):
+    try:
+        _perform_gesture(kind, cancel_event)
+    except MissionStopped:
+        pass
+    except Exception as exc:
+        add_log(f"Geste {kind} fehlgeschlagen: {exc}", "ERR")
+    finally:
+        _release_gesture(cancel_event)
+
+def start_gesture(kind):
+    global gesture_busy, gesture_stop_event, gesture_thread
+    with lock:
+        connected = bool(port_obj and getattr(port_obj, "is_open", True))
+    if not connected: raise RuntimeError("Bitte zuerst mit dem Sparki verbinden.")
+    with gesture_lock:
+        if gesture_busy: raise MissionConflict("Eine Geste läuft bereits.")
+        cancel_event = threading.Event()
+        gesture_busy = True
+        gesture_stop_event = cancel_event
+        gesture_thread = threading.Thread(
+            target=_gesture_worker, args=(kind, cancel_event), daemon=True
+        )
+        gesture_thread.start()
+
+def run_agent_gesture(kind, mission_cancel_event):
+    global gesture_busy, gesture_stop_event
+    with gesture_lock:
+        if gesture_busy: raise MissionConflict("Eine Geste läuft bereits.")
+        gesture_busy = True
+        gesture_stop_event = mission_cancel_event
+    try:
+        _perform_gesture(kind, mission_cancel_event)
+    finally:
+        _release_gesture(mission_cancel_event)
+
+def cancel_gesture():
+    with gesture_lock:
+        if gesture_stop_event:
+            gesture_stop_event.set()
+
+def _voice_state_changed(active):
+    global voice_active
+    with lock:
+        voice_active = bool(active)
+
+def _voice_failed(message):
+    global voice_active, voice_error
+    with lock:
+        voice_active = False
+        voice_error = str(message)
+    add_log(voice_error, "ERR")
+
+def _voice_recognized(text):
+    add_log("VOICE " + text, "INFO")
+
+def _handle_voice_command(command, text):
+    with agent_lock:
+        mission_was_running = mission_state["state"] == "running"
+    feedback = {
+        "stop": "STOP", "continue": "CONTINUE", "spin": "SPIN",
+        "hello": "HELLO", "slower": "SLOWER", "faster": "FASTER",
+    }.get(command, "")
+    try:
+        if command == "stop":
+            stop_robot()
+        elif command == "continue":
+            set_line_following(True)
+        elif command == "spin":
+            start_gesture("spin")
+        elif command == "hello":
+            start_gesture("hello")
+        elif command == "slower":
+            set_robot_speed(30)
+        elif command == "faster":
+            set_robot_speed(100)
+    except Exception as exc:
+        add_log(f"Sprachbefehl {command} fehlgeschlagen: {exc}", "ERR")
+    if feedback and not mission_was_running:
+        try:
+            worker.send("BEEP 1800 40")
+            worker.send("LCD TEXT " + feedback)
+        except Exception as exc:
+            add_log(f"Sprachrückmeldung fehlgeschlagen: {exc}", "ERR")
+
+def start_voice():
+    global voice_listener, voice_error
+    with lock:
+        if not port_obj or not getattr(port_obj, "is_open", True):
+            raise RuntimeError("Bitte zuerst mit dem Sparki verbinden.")
+        voice_error = ""
+        if voice_listener is None:
+            voice_listener = VoiceListener(
+                VOICE_MODEL, _handle_voice_command, _voice_failed,
+                _voice_state_changed, _voice_recognized,
+            )
+        listener = voice_listener
+    listener.start()
+
+def stop_voice():
+    global voice_active
+    with lock:
+        listener = voice_listener
+        voice_active = False
+    if listener:
+        listener.stop()
+
+def stop_robot():
+    global running, mission_stop_event
+    cancel_gesture()
+    begin_melody_stop()
+    try:
+        stopped_mission = None
+        with agent_lock:
+            if mission_state["state"] == "running" and mission_stop_event:
+                mission_stop_event.set()
+                stopped_mission = mission_state["mission_id"]
+                mission_state.update(state="stopped", summary="Mission gestoppt.")
+        if stopped_mission is not None:
+            add_agent_log(stopped_mission, "thought", "Mission über /api/stop gestoppt.")
+        worker.send("S", stop=True)
+        set_running(False)
+    finally:
+        end_melody_stop()
+
 class SparkiHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = False
     def server_bind(self):
@@ -278,23 +485,38 @@ def stop_old_instances(port):
             except OSError: raise RuntimeError(f"Port {port} ist bereits belegt.")
 
 def connect_port(name=None):
-    global port_obj, fake_mode
+    global port_obj, fake_mode, active_port, running, speed, autoclear
+    stop_voice()
+    cancel_gesture()
+    selected_port = name or DEFAULT_PORT
     with lock:
         if port_obj and getattr(port_obj, "is_open", False): port_obj.close()
         if fake_mode:
             port_obj = FakeSparki(); label = "Fake-Sparki"
         else:
             if serial is None: raise RuntimeError("PySerial fehlt. Bitte backend/requirements.txt installieren.")
-            port_obj = serial.Serial(name or "COM7", BAUD, timeout=.2, write_timeout=1); label = name or "COM7"
+            port_obj = serial.Serial(selected_port, BAUD, timeout=.2, write_timeout=1); label = selected_port
+        active_port = selected_port
+        running = False
+        speed = 100
+        autoclear = False
     add_log("Verbunden mit " + label)
 
 def upload():
     global port_obj
-    if port_obj and getattr(port_obj, "is_open", False): port_obj.close(); port_obj = None
+    if fake_mode: raise RuntimeError("Upload ist im Fake-Modus nicht verfügbar.")
+    with lock:
+        if not port_obj or not getattr(port_obj, "is_open", False):
+            raise RuntimeError("Bitte zuerst mit dem Sparki verbinden.")
+        upload_port = active_port
+        port_obj.close()
+        port_obj = None
+    if serial is None or list_ports is None:
+        raise RuntimeError("PySerial fehlt. Bitte backend/requirements.txt installieren.")
     result = subprocess.run(["cmd.exe", "/c", str(ROOT / "kompilieren.cmd")], cwd=ROOT, text=True, capture_output=True, timeout=120)
     if result.returncode: raise RuntimeError("Kompilierung fehlgeschlagen:\n" + (result.stdout + result.stderr)[-3500:])
     if not HEX.exists(): raise RuntimeError("Kompilierung lieferte keine HEX-Datei.")
-    touch = serial.Serial("COM7", 1200, timeout=.1); touch.dtr = True; time.sleep(.1); touch.dtr = False; touch.close()
+    touch = serial.Serial(upload_port, 1200, timeout=.1); touch.dtr = True; time.sleep(.1); touch.dtr = False; touch.close()
     deadline, boot_port = time.time() + 7, None
     while time.time() < deadline:
         boot_port = next((p.device for p in list_ports.comports() if p.vid == 0x27C2 and p.pid == 0x0003), None)
@@ -305,7 +527,7 @@ def upload():
     if result.returncode: raise RuntimeError("Upload fehlgeschlagen:\n" + (result.stdout + result.stderr)[-2500:])
     add_log("Upload erfolgreich auf " + boot_port)
     deadline = time.time() + 10
-    while time.time() < deadline and not any(p.device == "COM7" for p in list_ports.comports()): time.sleep(.2)
+    while time.time() < deadline and not any(p.device == upload_port for p in list_ports.comports()): time.sleep(.2)
     time.sleep(1.5)
 
 def parse_scan(answer):
@@ -406,6 +628,16 @@ AGENT_TOOLS = [
         "deg": {"type": "number", "minimum": -180, "maximum": 180}}, ["deg"]),
     _agent_tool("gripper", "Open or close the gripper.", {
         "action": {"type": "string", "enum": ["open", "close"]}}, ["action"]),
+    _agent_tool("follow_line", "Start or stop line following.", {
+        "on": {"type": "boolean"}}, ["on"]),
+    _agent_tool("set_speed", "Set line-following speed as a percentage from 30 to 100.", {
+        "percent": {"type": "integer", "minimum": 30, "maximum": 100}}, ["percent"]),
+    _agent_tool("head", "Aim the sensor head from -80 to 80 degrees; positive is right.", {
+        "deg": {"type": "integer", "minimum": -80, "maximum": 80}}, ["deg"]),
+    _agent_tool("autoclear", "Enable or disable automatic obstacle clearing while line following.", {
+        "on": {"type": "boolean"}}, ["on"]),
+    _agent_tool("spin", "Perform a full 360-degree spin, then resume line following if it was active."),
+    _agent_tool("hello", "Pause and wave the sensor head, then resume line following if it was active."),
     _agent_tool("beep", "Play a tone: hz is frequency in hertz (100 to 5000); ms is duration in milliseconds (10 to 2000).", {
         "hz": {"type": "integer", "minimum": 100, "maximum": 5000},
         "ms": {"type": "integer", "minimum": 10, "maximum": 2000}}, ["hz", "ms"]),
@@ -428,6 +660,7 @@ AGENT_TOOLS = [
 AGENT_INSTRUCTIONS = (
     "You control an ArcBotics Sparki using only its sensors and the listed tools; it has no camera. "
     "Inspect sensors before moving, use small cautious movements, and stop if readings are unclear. "
+    "Before using move or turn, disable line following with follow_line(on=false); re-enable it with follow_line(on=true) when appropriate. "
     "MOVE is limited to 30 cm per call and TURN to 180 degrees. Explain useful progress briefly, "
     "and update the LCD as your activity changes. While searching or scanning, call show_text('Suche...') "
     "or show_face('thinking'). When the goal is confirmed, call show_face('happy') and beep(880, 200) briefly; "
@@ -493,6 +726,25 @@ def execute_agent_tool(name, arguments, cancel_event):
         if action not in ("open", "close"): raise ValueError("action muss open oder close sein.")
         worker.send("GRIP " + action.upper(), cancel_event=cancel_event)
         return {"ok": True, "action": action}
+    if name == "follow_line":
+        on = arguments.get("on")
+        set_line_following(on, cancel_event=cancel_event)
+        return {"ok": True, "on": on}
+    if name == "set_speed":
+        percent = arguments.get("percent")
+        set_robot_speed(percent, cancel_event=cancel_event)
+        return {"ok": True, "percent": percent}
+    if name == "head":
+        deg = arguments.get("deg")
+        set_head_angle(deg, cancel_event=cancel_event)
+        return {"ok": True, "deg": deg}
+    if name == "autoclear":
+        on = arguments.get("on")
+        set_autoclear(on, cancel_event=cancel_event)
+        return {"ok": True, "on": on}
+    if name in ("spin", "hello"):
+        run_agent_gesture(name, cancel_event)
+        return {"ok": True}
     if name == "beep":
         hz, ms = arguments.get("hz"), arguments.get("ms")
         validate_beep(hz, ms)
@@ -618,8 +870,19 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path.path == "/": self.respond((ROOT / "web" / "index.html").read_bytes(), content_type="text/html; charset=utf-8")
             elif path.path == "/api/status":
-                with lock: connected = bool(port_obj and getattr(port_obj, "is_open", True))
-                self.respond({"connected": connected, "running": running, "fake": fake_mode, "version": version})
+                with lock:
+                    connected = bool(port_obj and getattr(port_obj, "is_open", True))
+                    state = {"connected": connected, "running": running, "fake": fake_mode,
+                             "version": version, "speed": speed, "autoclear": autoclear,
+                             "voiceActive": voice_active, "voiceError": voice_error,
+                             "port": active_port}
+                self.respond(state)
+            elif path.path == "/api/ports":
+                ports = []
+                if list_ports is not None:
+                    ports = [{"device": port.device, "description": port.description}
+                             for port in list_ports.comports()]
+                self.respond({"ports": ports})
             elif path.path == "/api/logs":
                 after = int(parse_qs(path.query).get("after", ["0"])[0])
                 with lock: found = [x for x in lines if x["id"] > after]
@@ -644,24 +907,34 @@ class Handler(BaseHTTPRequestHandler):
             n = int(self.headers.get("Content-Length", "0")); raw_body = self.rfile.read(n)
             self.request_body = raw_body.decode("utf-8", errors="replace") if raw_body else "-"
             payload = json.loads(raw_body or b"{}")
+            if not isinstance(payload, dict): raise ValueError("JSON-Objekt erwartet.")
             path = urlparse(self.path).path
-            if path == "/api/connect": connect_port(payload.get("port", "COM7")); data = {"ok":True}
-            elif path == "/api/start": worker.send("G"); running = True; data = {"ok":True}
+            if path == "/api/connect":
+                port = payload.get("port", DEFAULT_PORT)
+                if not isinstance(port, str) or not port.strip(): raise ValueError("port muss ein nicht leerer Text sein.")
+                connect_port(port.strip()); data = {"ok":True}
+            elif path == "/api/start": set_line_following(True); data = {"ok":True}
             elif path == "/api/stop":
-                begin_melody_stop()
-                try:
-                    stopped_mission = None
-                    with agent_lock:
-                        if mission_state["state"] == "running" and mission_stop_event:
-                            mission_stop_event.set()
-                            stopped_mission = mission_state["mission_id"]
-                            mission_state.update(state="stopped", summary="Mission gestoppt.")
-                    if stopped_mission is not None:
-                        add_agent_log(stopped_mission, "thought", "Mission über /api/stop gestoppt.")
-                    worker.send("S", stop=True); running = False; data = {"ok":True}
-                finally:
-                    end_melody_stop()
+                stop_robot(); data = {"ok":True}
             elif path == "/api/upload": upload(); running = False; data = {"ok":True}
+            elif path == "/api/voice/start": start_voice(); data = {"ok":True}
+            elif path == "/api/voice/stop": stop_voice(); data = {"ok":True}
+            elif path == "/api/head":
+                deg = payload.get("deg")
+                set_head_angle(deg)
+                data = {"ok":True,"deg":deg}
+            elif path == "/api/speed":
+                percent = payload.get("percent")
+                set_robot_speed(percent)
+                data = {"ok":True,"percent":percent}
+            elif path == "/api/autoclear":
+                on = payload.get("on")
+                set_autoclear(on)
+                data = {"ok":True,"on":on}
+            elif path == "/api/spin":
+                start_gesture("spin"); data = {"ok":True}
+            elif path == "/api/hello":
+                start_gesture("hello"); data = {"ok":True}
             elif path == "/api/mission":
                 if not isinstance(payload, dict): raise ValueError("JSON-Objekt erwartet.")
                 text = payload.get("text")

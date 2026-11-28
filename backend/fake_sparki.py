@@ -11,6 +11,9 @@ class FakeSparki:
         self.obstacle = None  # optional (x, y, radius)
         self.line = False
         self.grip_open = True
+        self.head_angle = 0
+        self.speed = 100
+        self.autoclear = False
         self._incoming = bytearray()
         self._incoming_condition = threading.Condition()
         self._lock = threading.RLock()
@@ -97,6 +100,17 @@ class FakeSparki:
                     self._emit("OK SCAN " + " ".join(f"{a}:{d}" for a,d in vals))
                 elif op == "LIGHT": self._emit("OK LIGHT 512 780 430")
                 elif op == "EDGE": self._emit("OK EDGE 900 850 300 870 910")
+                elif op == "HEAD" and len(bits) == 2:
+                    angle = int(bits[1])
+                    if not -80 <= angle <= 80: self._emit("ERR RANGE"); return
+                    self.head_angle = angle; self._emit(f"OK HEAD {angle}")
+                elif op == "SPEED" and len(bits) == 2:
+                    percent = int(bits[1])
+                    if not 30 <= percent <= 100: self._emit("ERR RANGE"); return
+                    self.speed = percent; self._emit(f"OK SPEED {percent}")
+                elif op == "AUTOCLEAR" and len(bits) == 2 and bits[1].upper() in ("ON", "OFF"):
+                    self.autoclear = bits[1].upper() == "ON"
+                    self._emit("OK AUTOCLEAR " + bits[1].upper())
                 elif op == "BEEP":
                     if len(bits) != 3: self._emit("ERR RANGE"); return
                     hz, ms = map(int, bits[1:])
