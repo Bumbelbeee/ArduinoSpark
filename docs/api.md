@@ -33,6 +33,17 @@ Alle Antworten JSON. Fehler: `{"error": "<text>"}` mit Status
 Limits (im Backend erzwingen, Antwort `400`): `cm` −30 … 30, `deg` −180 … 180,
 Scan-Winkel −80 … 80, `step` 5 … 40.
 
+## Anzeige und Ton (neu)
+
+| Methode | Pfad | Body | Antwort |
+| --- | --- | --- | --- |
+| POST | `/api/beep` | `{"hz": 880, "ms": 200}` | `{"ok": true, "hz": 880, "ms": 200}` |
+| POST | `/api/lcd` | `{"text": "Hallo!"}` oder `{"face": "happy"}` oder `{"clear": true}` – genau eins davon | `{"ok": true}` |
+
+Limits (Antwort `400`): `hz` 100 … 5000, `ms` 10 … 2000, `text` 1 … 30 Zeichen nach dem
+Ersetzen der Umlaute, nur druckbares ASCII; `face` ∈ `happy`, `sad`, `surprised`, `neutral`, `thinking`.
+Agent-Tools dazu: `beep(hz, ms)`, `show_text(text)`, `show_face(face)`, `clear_display()`.
+
 ## Diagnose (neu)
 
 | Methode | Pfad | Body | Antwort |

@@ -84,6 +84,15 @@ Committen auf fix/<kurzname>.
 
 Am Ende: Merge-Reihenfolge und die Hardware-Tests, die danach erneut laufen müssen.
 
+## Sparki und COM-Port: nur Menschen
+
+- **Kein Agent flasht den Sparki und kein Agent öffnet den COM-Port.** Kein Upload (avrdude,
+  arduino-builder mit Upload, `/api/upload`, Bootloader-Reset), kein Serial Monitor, kein
+  `python backend/app.py` ohne `--fake`. Kompilieren (`kompilieren.cmd`) ist erlaubt.
+- Grund: Der Port gehört dem laufenden Server der Menschen. Ein fremder Zugriff reißt dessen
+  Verbindung ab, und ein Upload aus einem Feature-Branch ersetzt unbemerkt die getestete Firmware.
+- Hardware-Tests beschreibst du in der Abschlussmeldung; ausführen tun sie die Menschen.
+
 ## Arbeitsweise
 
 - Eine Aufgabe = kleine, in sich geschlossene Änderung. Keine Umbauten nebenbei.

@@ -49,6 +49,20 @@ Läuft gerade das Linienfolgen (`G`), werden `MOVE`, `TURN` und `GRIP` mit `ERR 
 | `GRIP OPEN` / `GRIP CLOSE` | Greifer öffnen/schließen, danach Motor aus | `OK GRIP OPEN` |
 | `STATUS` | Kurzzustand | `OK STATUS mode=<IDLE\|LINE\|MOVE> dist=<cm>` |
 
+## Anzeige und Ton
+
+Gleiches Prinzip wie oben: ein Befehl pro Zeile, genau eine Antwortzeile `OK …` / `ERR …`.
+Erlaubt auch während des Linienfolgens (kein `ERR BUSY`), weil keine Motoren bewegt werden.
+
+| Befehl | Wirkung | Antwort bei Erfolg |
+| --- | --- | --- |
+| `BEEP <hz> <ms>` | Ton mit Frequenz 100 … 5000 Hz für 10 … 2000 ms; antwortet sofort, der Ton läuft weiter | `OK BEEP 880 200` |
+| `LCD TEXT <text>` | Display löschen, Text oben links anzeigen, automatisch umbrechen. Max. 30 Zeichen, nur ASCII (Umlaute ersetzt das Backend: ä→ae, ö→oe, ü→ue, ß→ss) | `OK LCD TEXT` |
+| `LCD CLEAR` | Display löschen | `OK LCD CLEAR` |
+| `LCD FACE <name>` | Gesicht zeichnen, `<name>` ∈ `HAPPY`, `SAD`, `SURPRISED`, `NEUTRAL`, `THINKING` | `OK LCD FACE HAPPY` |
+
+Fehler: Werte außerhalb der Grenzen → `ERR RANGE`; unbekanntes Gesicht oder Unterbefehl → `ERR UNKNOWN`.
+
 ## Fehlerantworten
 
 | Antwort | Bedeutung |

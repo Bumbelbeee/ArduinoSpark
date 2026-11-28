@@ -541,6 +541,9 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(payload, dict): raise ValueError("JSON-Objekt erwartet.")
                 text = payload.get("text")
                 if not isinstance(text, str) or not text.strip(): raise ValueError("text muss ein nicht leerer Text sein.")
+                with agent_lock: mission_busy = mission_state["state"] == "running"
+                if mission_busy: raise MissionConflict("Eine Mission läuft bereits.")
+                worker.send("S", stop=True); running = False  # Linienfolgen beenden, sonst lehnt Sparki MOVE/TURN mit BUSY ab
                 with agent_lock:
                     if mission_state["state"] == "running": raise MissionConflict("Eine Mission läuft bereits.")
                     mission_id_seq += 1
@@ -548,7 +551,6 @@ class Handler(BaseHTTPRequestHandler):
                     mission_stop_event = threading.Event()
                     cancel_event = mission_stop_event
                     mission_state.update(mission_id=mission_id, state="running", summary="", tool_calls=0)
-                worker.send("S", stop=True); running = False  # Linienfolgen beenden, sonst lehnt Sparki MOVE/TURN mit BUSY ab
                 thread = threading.Thread(target=run_mission, args=(mission_id, text.strip(), cancel_event), daemon=True)
                 thread.start()
                 data = {"ok":True,"mission_id":mission_id}
