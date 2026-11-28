@@ -312,6 +312,27 @@ def parse_scan(answer):
     closest = min(visible, key=lambda r:r["cm"]) if visible else None
     return {"readings": readings, "closest": closest}
 
+LCD_FACES = ("happy", "sad", "surprised", "neutral", "thinking")
+LCD_TRANSLATION = str.maketrans({
+    "ä": "ae", "ö": "oe", "ü": "ue", "Ä": "Ae", "Ö": "Oe", "Ü": "Ue", "ß": "ss",
+})
+
+def validate_beep(hz, ms):
+    if type(hz) is not int or not 100 <= hz <= 5000:
+        raise ValueError("hz muss eine ganze Zahl zwischen 100 und 5000 sein.")
+    if type(ms) is not int or not 10 <= ms <= 2000:
+        raise ValueError("ms muss eine ganze Zahl zwischen 10 und 2000 sein.")
+
+def prepare_lcd_text(text):
+    if not isinstance(text, str):
+        raise ValueError("text muss eine Zeichenkette sein.")
+    text = text.translate(LCD_TRANSLATION)
+    if not 1 <= len(text) <= 30:
+        raise ValueError("text muss nach Umlautersetzung 1 bis 30 Zeichen enthalten.")
+    if any(not 32 <= ord(char) <= 126 for char in text):
+        raise ValueError("text darf nach Umlautersetzung nur druckbares ASCII enthalten.")
+    return text
+
 def _agent_tool(name, description, properties=None, required=None):
     return {"type": "function", "name": name, "description": description,
             "parameters": {"type": "object", "properties": properties or {},
@@ -331,13 +352,23 @@ AGENT_TOOLS = [
         "deg": {"type": "number", "minimum": -180, "maximum": 180}}, ["deg"]),
     _agent_tool("gripper", "Open or close the gripper.", {
         "action": {"type": "string", "enum": ["open", "close"]}}, ["action"]),
+    _agent_tool("beep", "Play a tone: hz is frequency in hertz (100 to 5000); ms is duration in milliseconds (10 to 2000).", {
+        "hz": {"type": "integer", "minimum": 100, "maximum": 5000},
+        "ms": {"type": "integer", "minimum": 10, "maximum": 2000}}, ["hz", "ms"]),
+    _agent_tool("show_text", "Show 1 to 30 printable ASCII characters on the LCD after German umlauts are transliterated.", {
+        "text": {"type": "string", "minLength": 1, "maxLength": 30}}, ["text"]),
+    _agent_tool("show_face", "Show a face on the LCD.", {
+        "face": {"type": "string", "enum": list(LCD_FACES)}}, ["face"]),
+    _agent_tool("clear_display", "Clear the LCD display."),
 ]
 
 AGENT_INSTRUCTIONS = (
     "You control an ArcBotics Sparki using only its sensors and the listed tools; it has no camera. "
     "Inspect sensors before moving, use small cautious movements, and stop if readings are unclear. "
     "MOVE is limited to 30 cm per call and TURN to 180 degrees. Explain useful progress briefly, "
-    "then give a concise final summary in the user's language."
+    "and update the LCD as your activity changes. While searching or scanning, call show_text('Suche...') "
+    "or show_face('thinking'). When the goal is confirmed, call show_face('happy') and beep(880, 200) briefly; "
+    "if the mission fails, call show_face('sad'). Then give a concise final summary in the user's language."
 )
 
 def request_agent(input_value, previous_response_id=None):
@@ -395,6 +426,24 @@ def execute_agent_tool(name, arguments, cancel_event):
         if action not in ("open", "close"): raise ValueError("action muss open oder close sein.")
         worker.send("GRIP " + action.upper(), cancel_event=cancel_event)
         return {"ok": True, "action": action}
+    if name == "beep":
+        hz, ms = arguments.get("hz"), arguments.get("ms")
+        validate_beep(hz, ms)
+        worker.send(f"BEEP {hz} {ms}", cancel_event=cancel_event)
+        return {"ok": True, "hz": hz, "ms": ms}
+    if name == "show_text":
+        text = prepare_lcd_text(arguments.get("text"))
+        worker.send("LCD TEXT " + text, cancel_event=cancel_event)
+        return {"ok": True}
+    if name == "show_face":
+        face = arguments.get("face")
+        if not isinstance(face, str) or face not in LCD_FACES:
+            raise ValueError("face muss happy, sad, surprised, neutral oder thinking sein.")
+        worker.send("LCD FACE " + face.upper(), cancel_event=cancel_event)
+        return {"ok": True}
+    if name == "clear_display":
+        worker.send("LCD CLEAR", cancel_event=cancel_event)
+        return {"ok": True}
     raise ValueError("Unbekanntes Agent-Tool.")
 
 def stop_mission_robot():
@@ -560,6 +609,29 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(source, str) or not source.strip(): raise ValueError("source muss ein nicht leerer Text sein.")
                 if not isinstance(text, str) or not text.strip(): raise ValueError("text muss ein nicht leerer Text sein.")
                 add_log(source.strip() + ": " + text.strip(), "CLIENT"); data = {"ok":True}
+            elif path == "/api/beep":
+                if not isinstance(payload, dict): raise ValueError("JSON-Objekt erwartet.")
+                hz, ms = payload.get("hz"), payload.get("ms")
+                validate_beep(hz, ms)
+                worker.send(f"BEEP {hz} {ms}")
+                data = {"ok":True,"hz":hz,"ms":ms}
+            elif path == "/api/lcd":
+                if not isinstance(payload, dict): raise ValueError("JSON-Objekt erwartet.")
+                actions = [key for key in ("text", "face", "clear") if key in payload]
+                if len(actions) != 1: raise ValueError("Genau eins von text, face oder clear angeben.")
+                action = actions[0]
+                if action == "text":
+                    text = prepare_lcd_text(payload["text"])
+                    worker.send("LCD TEXT " + text)
+                elif action == "face":
+                    face = payload["face"]
+                    if not isinstance(face, str) or face not in LCD_FACES:
+                        raise ValueError("face muss happy, sad, surprised, neutral oder thinking sein.")
+                    worker.send("LCD FACE " + face.upper())
+                else:
+                    if payload["clear"] is not True: raise ValueError("clear muss true sein.")
+                    worker.send("LCD CLEAR")
+                data = {"ok":True}
             elif path == "/api/scan":
                 a,b,s = payload.get("from"),payload.get("to"),payload.get("step")
                 if any(type(v) is not int for v in (a,b,s)) or not (-80<=a<=80 and -80<=b<=80 and 5<=s<=40): raise ValueError("Ungültiger Scan-Bereich oder Schritt.")
