@@ -1,0 +1,6 @@
+Missing media for this repository:
+- demo.gif: short end-to-end demo of line following, mission interaction and robot response.
+- Sparki photo: a clear photo of the ArcBotics Sparki and its gripper.
+- Website screenshot: the control page, mission log and guided hardware tests.
+
+The README currently links only the demo.gif placeholder. Add the media files when they are available.
