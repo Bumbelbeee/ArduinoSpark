@@ -13,3 +13,4 @@ if not exist .venv\sparki-installed.flag (
 )
 start "Sparki Steuerung" http://127.0.0.1:8765
 .venv\Scripts\python.exe backend\app.py
+if errorlevel 1 pause
