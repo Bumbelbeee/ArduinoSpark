@@ -290,6 +290,7 @@ class VoiceListener:
             model, sample_rate, json.dumps(VOICE_GRAMMAR, ensure_ascii=False)
         )
         stop_latched = False
+        speech_seen = any(_audio_level(audio) > threshold for audio in initial_audio)
 
         while time.monotonic() < deadline:
             if stop_event.is_set() or self.is_paused():
